@@ -238,11 +238,14 @@ class DokunOkuCoreTest {
 
     @Test
     fun scanHelpers_flickVelocityDirectionAndExpandedBoundsWork() {
-        // Fast vertical flick passes
+        // Natural vertical scroll (>= 60 px, >= 350 px/s) passes through to underlying app
         assertTrue(ScanHelpers.isFlickGesture(distancePx = 190f, durationMs = 180L, velocityX = 40f, velocityY = -1450f))
-        // Slow drag for reading items must NOT become a flick
+        assertTrue(ScanHelpers.isFlickGesture(distancePx = 85f, durationMs = 240L, velocityX = 10f, velocityY = -420f))
+        assertTrue(ScanHelpers.isFlickGesture(distancePx = 60f, durationMs = 160L, velocityX = 0f, velocityY = 360f))
+        // Slow drag for reading items (< 350 px/s) must NOT become a scroll pass-through
         assertFalse(ScanHelpers.isFlickGesture(distancePx = 220f, durationMs = 680L, velocityX = 10f, velocityY = -320f))
-        // Short jitter must NOT become a flick
+        assertFalse(ScanHelpers.isFlickGesture(distancePx = 120f, durationMs = 500L, velocityX = 10f, velocityY = -280f))
+        // Short jitter (< 60 px) must NOT become a scroll pass-through
         assertFalse(ScanHelpers.isFlickGesture(distancePx = 30f, durationMs = 90L, velocityX = 10f, velocityY = -1200f))
 
         // Direction mapping: finger up (dy < 0) scrolls content DOWN / forward

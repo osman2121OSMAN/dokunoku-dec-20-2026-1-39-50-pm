@@ -7,10 +7,10 @@ package com.example.core
 object ScanHelpers {
     const val SHORT_TAP_MAX_MOVE_PX = 18f
     const val SHORT_TAP_MAX_DURATION_MS = 250L
-    const val TWO_FINGER_MIN_SWIPE_PX = 48f
-    const val FLICK_MIN_VELOCITY_PX_PER_SEC = 950f
-    const val FLICK_MIN_DISTANCE_PX = 85f
-    const val FLICK_MAX_DURATION_MS = 480L
+    const val TWO_FINGER_MIN_SWIPE_PX = 36f
+    const val FLICK_MIN_VELOCITY_PX_PER_SEC = 350f
+    const val FLICK_MIN_DISTANCE_PX = 60f
+    const val FLICK_MAX_DURATION_MS = 650L
 
     enum class ScrollDirection { UP, DOWN, LEFT, RIGHT }
 
@@ -47,8 +47,9 @@ object ScanHelpers {
     }
 
     /**
-     * Tek parmak hızlı kaydırma (flick) algılayıcı:
-     * Yavaş gezdirme = öğe oku; hızlı ve yeterli mesafeli kaydırma = alt uygulamaya scroll ilet.
+     * v1.9.1 Tek parmak doğal kaydırma algılayıcı:
+     * Yavaş gezdirme (< 350 px/sn) = öğe/satır oku;
+     * Doğal kaydırma (>= 60 px ve >= 350 px/sn) = alt uygulamaya scroll ilet.
      */
     fun isFlickGesture(
         distancePx: Float,

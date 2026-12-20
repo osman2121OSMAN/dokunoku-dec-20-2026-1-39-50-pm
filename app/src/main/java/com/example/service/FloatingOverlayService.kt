@@ -432,9 +432,9 @@ class FloatingOverlayService : Service() {
     }
 
     private fun exitSelectToSpeakMode() {
-        selectionBarView?.let { runCatching { windowManager.removeView(it) } }
+        selectionBarView?.let { runCatching { windowManager.removeViewImmediate(it) } }
         selectionBarView = null
-        selectionOverlayView?.let { runCatching { windowManager.removeView(it) } }
+        selectionOverlayView?.let { runCatching { windowManager.removeViewImmediate(it) } }
         selectionOverlayView = null
         wakeBubbleAlpha()
     }
@@ -630,13 +630,13 @@ class FloatingOverlayService : Service() {
         runCatching { windowManager.updateViewLayout(overlay, params) }
 
         mainHandler.removeCallbacks(restoreScanTouchRunnable)
-        mainHandler.postDelayed(restoreScanTouchRunnable, 280L)
+        mainHandler.postDelayed(restoreScanTouchRunnable, MAX_GESTURE_RESTORE_MS)
 
         mainHandler.postDelayed({
             SystemBridge.dispatchTapAtPoint(rawX, rawY) {
                 mainHandler.postDelayed(restoreScanTouchRunnable, 40L)
             }
-        }, 12L)
+        }, HYPEROS_PASS_THROUGH_DELAY_MS)
     }
 
     private fun passThroughFlickSwipe(startX: Float, startY: Float, endX: Float, endY: Float) {
@@ -650,13 +650,13 @@ class FloatingOverlayService : Service() {
         runCatching { windowManager.updateViewLayout(overlay, params) }
 
         mainHandler.removeCallbacks(restoreScanTouchRunnable)
-        mainHandler.postDelayed(restoreScanTouchRunnable, 500L)
+        mainHandler.postDelayed(restoreScanTouchRunnable, MAX_GESTURE_RESTORE_MS)
 
         mainHandler.postDelayed({
             SystemBridge.dispatchSwipeWithFallback(startX, startY, endX, endY, durationMs = 190L) {
                 mainHandler.postDelayed(restoreScanTouchRunnable, 40L)
             }
-        }, 12L)
+        }, HYPEROS_PASS_THROUGH_DELAY_MS)
     }
 
     private fun triggerButtonScroll(forward: Boolean) {
@@ -672,13 +672,13 @@ class FloatingOverlayService : Service() {
         runCatching { windowManager.updateViewLayout(overlay, params) }
 
         mainHandler.removeCallbacks(restoreScanTouchRunnable)
-        mainHandler.postDelayed(restoreScanTouchRunnable, 460L)
+        mainHandler.postDelayed(restoreScanTouchRunnable, MAX_GESTURE_RESTORE_MS)
 
         mainHandler.postDelayed({
             SystemBridge.scrollByButton(forward = forward) {
-                mainHandler.postDelayed(restoreScanTouchRunnable, 45L)
+                mainHandler.postDelayed(restoreScanTouchRunnable, 40L)
             }
-        }, 12L)
+        }, HYPEROS_PASS_THROUGH_DELAY_MS)
     }
 
     private fun passThroughTwoFingerSwipe(startX: Float, startY: Float, endX: Float, endY: Float) {
@@ -692,13 +692,13 @@ class FloatingOverlayService : Service() {
         runCatching { windowManager.updateViewLayout(overlay, params) }
 
         mainHandler.removeCallbacks(restoreScanTouchRunnable)
-        mainHandler.postDelayed(restoreScanTouchRunnable, 540L)
+        mainHandler.postDelayed(restoreScanTouchRunnable, MAX_GESTURE_RESTORE_MS)
 
         mainHandler.postDelayed({
-            SystemBridge.dispatchSwipeWithFallback(startX, startY, endX, endY, durationMs = 210L) {
-                mainHandler.postDelayed(restoreScanTouchRunnable, 45L)
+            SystemBridge.dispatchSwipeWithFallback(startX, startY, endX, endY, durationMs = 200L) {
+                mainHandler.postDelayed(restoreScanTouchRunnable, 40L)
             }
-        }, 12L)
+        }, HYPEROS_PASS_THROUGH_DELAY_MS)
     }
 
     private fun restoreFingerScanTouch() {
@@ -722,9 +722,9 @@ class FloatingOverlayService : Service() {
         SystemBridge.hideLiveCaption()
         SystemBridge.invalidateScanCache()
         val wasActive = fingerScanOverlayView != null || fingerScanBarView != null
-        fingerScanBarView?.let { runCatching { windowManager.removeView(it) } }
+        fingerScanBarView?.let { runCatching { windowManager.removeViewImmediate(it) } }
         fingerScanBarView = null
-        fingerScanOverlayView?.let { runCatching { windowManager.removeView(it) } }
+        fingerScanOverlayView?.let { runCatching { windowManager.removeViewImmediate(it) } }
         fingerScanOverlayView = null
         fingerScanParams = null
         bubbleView?.background = buildBubbleDrawable(scanActive = false)
@@ -923,6 +923,8 @@ class FloatingOverlayService : Service() {
         private var velocityTracker: VelocityTracker? = null
 
         private var isTwoFingerGesture = false
+        private var twoFingerDispatched = false
+        private var fastScrollDispatched = false
         private var swipeStartX = 0f
         private var swipeStartY = 0f
         private var swipeEndX = 0f
@@ -946,6 +948,8 @@ class FloatingOverlayService : Service() {
 
                     val now = System.currentTimeMillis()
                     isTwoFingerGesture = false
+                    twoFingerDispatched = false
+                    fastScrollDispatched = false
                     downRawX = event.rawX
                     downRawY = event.rawY
                     downTimeMs = now
@@ -960,6 +964,7 @@ class FloatingOverlayService : Service() {
                     velocityTracker?.addMovement(event)
                     if (event.pointerCount >= 2 && !isTwoFingerGesture) {
                         isTwoFingerGesture = true
+                        twoFingerDispatched = false
                         val (cx, cy) = pointerCentroid(event)
                         swipeStartX = cx
                         swipeStartY = cy
@@ -975,14 +980,35 @@ class FloatingOverlayService : Service() {
                             val (cx, cy) = pointerCentroid(event)
                             swipeEndX = cx
                             swipeEndY = cy
+                            val dist = hypot(swipeEndX - swipeStartX, swipeEndY - swipeStartY)
+                            if (!twoFingerDispatched && ScanHelpers.isValidSwipeDistance(dist)) {
+                                twoFingerDispatched = true
+                                onTwoFingerSwipe(swipeStartX, swipeStartY, swipeEndX, swipeEndY)
+                            }
                         }
                         return true
                     }
+                    if (fastScrollDispatched) return true
+
                     val now = System.currentTimeMillis()
                     val distFromDown = hypot(event.rawX - downRawX, event.rawY - downRawY)
                     if (distFromDown > maxMoveDistancePx) {
                         maxMoveDistancePx = distFromDown
                     }
+
+                    // Acil hızlı sürükleme kaçışı: beklemeden alttaki uygulamaya kaydırmayı geçir
+                    if (distFromDown >= 120f) {
+                        velocityTracker?.computeCurrentVelocity(1000)
+                        val vx = velocityTracker?.xVelocity ?: 0f
+                        val vy = velocityTracker?.yVelocity ?: 0f
+                        val speed = hypot(vx, vy)
+                        if (speed >= 950f) {
+                            fastScrollDispatched = true
+                            onFlickSwipe(downRawX, downRawY, event.rawX, event.rawY)
+                            return true
+                        }
+                    }
+
                     val movedEnough = abs(event.rawX - lastX) >= moveThresholdPx ||
                         abs(event.rawY - lastY) >= moveThresholdPx
                     // 185 Hz akıcılık: minimum 50 ms aralık + 14 px eşik
@@ -1004,10 +1030,18 @@ class FloatingOverlayService : Service() {
 
                     if (isTwoFingerGesture) {
                         isTwoFingerGesture = false
-                        val dist = hypot(swipeEndX - swipeStartX, swipeEndY - swipeStartY)
-                        if (ScanHelpers.isValidSwipeDistance(dist)) {
-                            onTwoFingerSwipe(swipeStartX, swipeStartY, swipeEndX, swipeEndY)
+                        if (!twoFingerDispatched) {
+                            val dist = hypot(swipeEndX - swipeStartX, swipeEndY - swipeStartY)
+                            if (ScanHelpers.isValidSwipeDistance(dist)) {
+                                onTwoFingerSwipe(swipeStartX, swipeStartY, swipeEndX, swipeEndY)
+                            }
                         }
+                        twoFingerDispatched = false
+                        return true
+                    }
+
+                    if (fastScrollDispatched) {
+                        fastScrollDispatched = false
                         return true
                     }
 
@@ -1030,6 +1064,8 @@ class FloatingOverlayService : Service() {
                     velocityTracker?.recycle()
                     velocityTracker = null
                     isTwoFingerGesture = false
+                    twoFingerDispatched = false
+                    fastScrollDispatched = false
                     return true
                 }
             }
@@ -1119,6 +1155,8 @@ class FloatingOverlayService : Service() {
     companion object {
         private const val NOTIF_ID = 4102
         private const val SCAN_THROTTLE_MS = 50L
+        private const val HYPEROS_PASS_THROUGH_DELAY_MS = 38L
+        private const val MAX_GESTURE_RESTORE_MS = 350L
         private const val IDLE_BUBBLE_ALPHA = 0.65f
         private const val BUBBLE_IDLE_DIM_MS = 2200L
         const val ACTION_STOP = "com.example.action.STOP_OVERLAY"
