@@ -1,6 +1,6 @@
 {
   "name": "DokunOku",
-  "description": "Tek dokunuşlu erişilebilirlik, sesli okuma ve yapay zeka destekli yardımcı uygulaması.",
+  "description": "Hafif, çevrimdışı, tek dokunuşlu erişilebilirlik ve sesli okuma yardımcı uygulaması.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

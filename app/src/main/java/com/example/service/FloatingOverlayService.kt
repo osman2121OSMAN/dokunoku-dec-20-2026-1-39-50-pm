@@ -36,17 +36,23 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * DokunOku Lite v1.4.0 — Hafif sistem geneli sürüklenebilir yüzen düğme (Seç ve Dinle).
- * ML Kit / ağır bağımlılık YOK.
- * Dokununca: Tek öğeye dokun, yeşil kutu sürükle, Oynat (tüm ekranı oku) veya Kapat.
+ * DokunOku Lite v1.5.0 — Hafif sistem geneli yüzen düğme:
+ * - Dokununca Seç ve Dinle + `Tara / Oynat / Menü / Kapat` çubuğu açılır.
+ * - "Tara" (Parmakla Tara / Gezdirerek Oku) modu:
+ *   Geçici şeffaf katman açılır; parmak simge/yazıların üzerinde gezdirilirken
+ *   anında yeşil odak kutusu + tık sesi + canlı alt yazı + sesli okuma yapar.
+ * - "Kapat" veya yüzen düğmeye tekrar basıldığında telefon %100 normal tek tıklama moduna döner.
  */
 class FloatingOverlayService : Service() {
 
     private lateinit var windowManager: WindowManager
     private var bubbleView: View? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
     private var menuView: View? = null
     private var selectionOverlayView: View? = null
     private var selectionBarView: View? = null
+    private var fingerScanOverlayView: View? = null
+    private var fingerScanBarView: View? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -73,6 +79,9 @@ class FloatingOverlayService : Service() {
             }
             ACTION_START_SELECT_TO_SPEAK -> {
                 if (Settings.canDrawOverlays(this)) enterSelectToSpeakMode()
+            }
+            ACTION_START_FINGER_SCAN -> {
+                if (Settings.canDrawOverlays(this)) enterFingerScanMode()
             }
         }
         return if (Settings.canDrawOverlays(this)) START_STICKY else {
@@ -142,11 +151,7 @@ class FloatingOverlayService : Service() {
         }
 
         val container = FrameLayout(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#0EA5E9"))
-                setStroke(dp(2), Color.parseColor("#A5F3FC"))
-            }
+            background = buildBubbleDrawable(scanActive = false)
             elevation = dp(8).toFloat()
             contentDescription = "DokunOku yüzen Seç ve Dinle düğmesi"
         }
@@ -191,9 +196,12 @@ class FloatingOverlayService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!isDragging) {
-                        if (selectionOverlayView != null) exitSelectToSpeakMode()
-                        else if (menuView != null) removeMenuOverlay()
-                        else enterSelectToSpeakMode()
+                        when {
+                            fingerScanOverlayView != null -> exitFingerScanMode()
+                            selectionOverlayView != null -> exitSelectToSpeakMode()
+                            menuView != null -> removeMenuOverlay()
+                            else -> enterSelectToSpeakMode()
+                        }
                     } else {
                         val screenW = resources.displayMetrics.widthPixels
                         params.x = if (params.x + sizePx / 2 < screenW / 2) dp(8) else screenW - sizePx - dp(8)
@@ -206,16 +214,37 @@ class FloatingOverlayService : Service() {
         }
 
         container.setOnLongClickListener {
+            exitFingerScanMode()
             exitSelectToSpeakMode()
             toggleMenuOverlay()
             true
         }
 
+        bubbleParams = params
         bubbleView = container
         runCatching { windowManager.addView(container, params) }
     }
 
+    private fun buildBubbleDrawable(scanActive: Boolean): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        if (scanActive) {
+            setColor(Color.parseColor("#22C55E"))
+            setStroke(dp(2), Color.parseColor("#DCFCE7"))
+        } else {
+            setColor(Color.parseColor("#0EA5E9"))
+            setStroke(dp(2), Color.parseColor("#A5F3FC"))
+        }
+    }
+
+    private fun bringBubbleToFront() {
+        val view = bubbleView ?: return
+        val params = bubbleParams ?: return
+        runCatching { windowManager.removeView(view) }
+        runCatching { windowManager.addView(view, params) }
+    }
+
     private fun enterSelectToSpeakMode() {
+        exitFingerScanMode()
         removeMenuOverlay()
         if (selectionOverlayView != null) return
 
@@ -241,7 +270,7 @@ class FloatingOverlayService : Service() {
                 if (items.isNotEmpty()) {
                     SystemBridge.showFocusBox(rect)
                     val combined = items.joinToString(". ") { it.first }
-                    SystemBridge.showLiveCaption(combined.take(140))
+                    SystemBridge.showLiveCaption(combined.take(160))
                     SystemBridge.ttsManager?.speak(combined, flush = true)
                 } else {
                     SystemBridge.showToastOnMain("Seçilen alanda metin yok")
@@ -271,7 +300,7 @@ class FloatingOverlayService : Service() {
         val controlBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
             background = GradientDrawable().apply {
                 cornerRadius = dp(28).toFloat()
                 setColor(Color.parseColor("#F00B1220"))
@@ -280,14 +309,14 @@ class FloatingOverlayService : Service() {
             elevation = dp(14).toFloat()
         }
 
-        fun addBarAction(label: String, bgHex: String, onClick: () -> Unit) {
+        fun addBarAction(label: String, bgHex: String, isLast: Boolean = false, onClick: () -> Unit) {
             val tv = TextView(this).apply {
                 text = label
                 setTextColor(Color.parseColor("#F8FAFC"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 gravity = Gravity.CENTER
                 minHeight = dp(48)
-                setPadding(dp(16), dp(8), dp(16), dp(8))
+                setPadding(dp(12), dp(8), dp(12), dp(8))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(20).toFloat()
                     setColor(Color.parseColor(bgHex))
@@ -295,12 +324,17 @@ class FloatingOverlayService : Service() {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     dp(48)
-                ).apply { marginEnd = dp(6) }
+                ).apply {
+                    if (!isLast) marginEnd = dp(5)
+                }
                 setOnClickListener { onClick() }
             }
             controlBar.addView(tv)
         }
 
+        addBarAction("Tara", "#0369A1") {
+            enterFingerScanMode()
+        }
         addBarAction("Oynat", "#15803D") {
             exitSelectToSpeakMode()
             SystemBridge.readActiveScreen()
@@ -309,7 +343,7 @@ class FloatingOverlayService : Service() {
             exitSelectToSpeakMode()
             toggleMenuOverlay()
         }
-        addBarAction("Kapat", "#7F1D1D") {
+        addBarAction("Kapat", "#7F1D1D", isLast = true) {
             exitSelectToSpeakMode()
         }
 
@@ -319,6 +353,7 @@ class FloatingOverlayService : Service() {
             windowManager.addView(canvasView, fullParams)
             windowManager.addView(controlBar, barParams)
         }
+        bringBubbleToFront()
     }
 
     private fun exitSelectToSpeakMode() {
@@ -326,6 +361,118 @@ class FloatingOverlayService : Service() {
         selectionBarView = null
         selectionOverlayView?.let { runCatching { windowManager.removeView(it) } }
         selectionOverlayView = null
+    }
+
+    /**
+     * En önemli özellik: "Parmakla Tara (Gezdirerek Oku)" modu.
+     * Geçici şeffaf dokunma katmanı açılır; kullanıcı parmağını simge/yazılar üzerinde
+     * açmadan gezdirdikçe o noktadaki en küçük/spesifik öğeyi yeşil kutu + tık + alt yazı + ses ile okur.
+     */
+    private fun enterFingerScanMode() {
+        exitSelectToSpeakMode()
+        removeMenuOverlay()
+        if (fingerScanOverlayView != null) return
+
+        val scanOverlay = FingerScanOverlayView(
+            context = this,
+            moveThresholdPx = dp(6).toFloat(),
+            onScanHit = { hit ->
+                SystemBridge.showFocusBox(hit.bounds)
+                if (SystemBridge.settings.value.clickSoundEnabled) {
+                    SystemBridge.cuesManager?.playFocusTick()
+                }
+                if (SystemBridge.settings.value.hapticsEnabled) {
+                    SystemBridge.cuesManager?.playTapHaptic()
+                }
+                SystemBridge.showLiveCaption(hit.spokenText)
+                SystemBridge.ttsManager?.speak(hit.spokenText, flush = true)
+            }
+        )
+
+        val fullParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        )
+
+        val barParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(48)
+        }
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(28).toFloat()
+                setColor(Color.parseColor("#F00B1220"))
+                setStroke(dp(1.5f), Color.parseColor("#4ADE80"))
+            }
+            elevation = dp(14).toFloat()
+        }
+
+        val hintText = TextView(this).apply {
+            text = "Tara Açık • Parmağınızı gezdirin"
+            setTextColor(Color.parseColor("#A7F3D0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setPadding(dp(4), 0, dp(10), 0)
+        }
+        val closeBtn = TextView(this).apply {
+            text = "Kapat"
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(20).toFloat()
+                setColor(Color.parseColor("#7F1D1D"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(48)
+            )
+            setOnClickListener { exitFingerScanMode() }
+        }
+        bar.addView(hintText)
+        bar.addView(closeBtn)
+
+        fingerScanOverlayView = scanOverlay
+        fingerScanBarView = bar
+        bubbleView?.background = buildBubbleDrawable(scanActive = true)
+        runCatching {
+            windowManager.addView(scanOverlay, fullParams)
+            windowManager.addView(bar, barParams)
+        }
+        bringBubbleToFront()
+
+        val msg = "Parmakla tarama açık"
+        SystemBridge.showLiveCaption(msg)
+        SystemBridge.ttsManager?.speak(msg, flush = true)
+    }
+
+    private fun exitFingerScanMode() {
+        val wasActive = fingerScanOverlayView != null || fingerScanBarView != null
+        fingerScanBarView?.let { runCatching { windowManager.removeView(it) } }
+        fingerScanBarView = null
+        fingerScanOverlayView?.let { runCatching { windowManager.removeView(it) } }
+        fingerScanOverlayView = null
+        bubbleView?.background = buildBubbleDrawable(scanActive = false)
+        if (wasActive) {
+            SystemBridge.hideFocusBox()
+            SystemBridge.showToastOnMain("Normal tek dokunuş moduna dönüldü")
+        }
     }
 
     private fun toggleMenuOverlay() {
@@ -373,6 +520,8 @@ class FloatingOverlayService : Service() {
             root.addView(btn)
         }
 
+        addBtn("Parmakla Tara (Gezdir)", "#0369A1") { enterFingerScanMode() }
+        addBtn("Seç ve Dinle", "#085F46") { enterSelectToSpeakMode() }
         addBtn("Ekranı Oku", "#0A4A5E") { SystemBridge.readActiveScreen() }
         addBtn("Sustur", "#5C1B2A") { SystemBridge.stopAllSpeech() }
 
@@ -423,16 +572,69 @@ class FloatingOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        exitFingerScanMode()
         exitSelectToSpeakMode()
         removeMenuOverlay()
         bubbleView?.let { runCatching { windowManager.removeView(it) } }
         bubbleView = null
+        bubbleParams = null
         SystemBridge.setOverlayRunning(false)
         super.onDestroy()
     }
 
     private fun dp(value: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
+
+    private fun dp(value: Float): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics).toInt()
+
+    private class FingerScanOverlayView(
+        context: Context,
+        private val moveThresholdPx: Float,
+        private val onScanHit: (ScannedNodeHit) -> Unit
+    ) : View(context) {
+        private var lastCheckTimeMs = 0L
+        private var lastX = -100f
+        private var lastY = -100f
+        private var lastSpokenKey: String? = null
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    lastX = event.rawX
+                    lastY = event.rawY
+                    lastCheckTimeMs = System.currentTimeMillis()
+                    probePoint(event.rawX.toInt(), event.rawY.toInt())
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val now = System.currentTimeMillis()
+                    val movedEnough = abs(event.rawX - lastX) >= moveThresholdPx ||
+                        abs(event.rawY - lastY) >= moveThresholdPx
+                    if (movedEnough && (now - lastCheckTimeMs) >= 40L) {
+                        lastX = event.rawX
+                        lastY = event.rawY
+                        lastCheckTimeMs = now
+                        probePoint(event.rawX.toInt(), event.rawY.toInt())
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    return true
+                }
+            }
+            return true
+        }
+
+        private fun probePoint(x: Int, y: Int) {
+            val hit = SystemBridge.findNodeForScanAtPoint(x, y) ?: return
+            if (hit.uniqueKey != lastSpokenKey) {
+                lastSpokenKey = hit.uniqueKey
+                onScanHit(hit)
+            }
+        }
+    }
 
     private class SelectionRegionView(
         context: Context,
@@ -500,6 +702,7 @@ class FloatingOverlayService : Service() {
         private const val NOTIF_ID = 4102
         const val ACTION_STOP = "com.example.action.STOP_OVERLAY"
         const val ACTION_START_SELECT_TO_SPEAK = "com.example.action.START_SELECT_TO_SPEAK"
+        const val ACTION_START_FINGER_SCAN = "com.example.action.START_FINGER_SCAN"
 
         fun start(context: Context) {
             if (!Settings.canDrawOverlays(context)) return
@@ -511,6 +714,13 @@ class FloatingOverlayService : Service() {
         fun startSelectToSpeak(context: Context) {
             if (!Settings.canDrawOverlays(context)) return
             val intent = Intent(context, FloatingOverlayService::class.java).apply { action = ACTION_START_SELECT_TO_SPEAK }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
+            else context.startService(intent)
+        }
+
+        fun startFingerScan(context: Context) {
+            if (!Settings.canDrawOverlays(context)) return
+            val intent = Intent(context, FloatingOverlayService::class.java).apply { action = ACTION_START_FINGER_SCAN }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
             else context.startService(intent)
         }

@@ -93,7 +93,9 @@ class FocusBoxOverlayController(private val context: Context) {
         }
 
         mainHandler.removeCallbacks(autoHideRunnable)
-        mainHandler.postDelayed(autoHideRunnable, durationMs.coerceIn(600L, 4000L))
+        if (durationMs > 0L) {
+            mainHandler.postDelayed(autoHideRunnable, durationMs.coerceIn(500L, 10000L))
+        }
     }
 
     fun hide() {

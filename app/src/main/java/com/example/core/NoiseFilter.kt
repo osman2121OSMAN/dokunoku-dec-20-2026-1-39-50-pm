@@ -26,8 +26,8 @@ object NoiseFilter {
 
     private val SYSTEM_NOISE_PACKAGES = setOf(
         "com.android.systemui",
-        "com.miui.home",
-        "com.android.settings.intelligence"
+        "com.android.settings.intelligence",
+        "com.miui.securitycenter.overlay"
     )
 
     private val ACTION_MODE_TOOLBAR_LABELS = setOf(
@@ -59,7 +59,10 @@ object NoiseFilter {
         "kişiselleştirme",
         "dokunoku",
         "daha fazla",
+        "sistem arayüzü",
         "sistem kullanıcı arayüzü",
+        "system ui",
+        "bildirim gölgesi",
         "gezinti çubuğu",
         "durum çubuğu",
         "popupwindow",
@@ -76,7 +79,7 @@ object NoiseFilter {
         if (packageName.isBlank() || windowTitle.isBlank()) return true
         if (packageName == ownPackage) return true
         if (isKeyboardOrImePackage(packageName)) return true
-        if (packageName in SYSTEM_NOISE_PACKAGES && windowTitle.length < 4) return true
+        if (packageName in SYSTEM_NOISE_PACKAGES) return true
 
         val lower = windowTitle.trim().lowercase(Locale.ROOT)
         if (lower in ACTION_MODE_TOOLBAR_LABELS) return true

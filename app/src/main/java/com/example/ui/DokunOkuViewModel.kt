@@ -142,6 +142,23 @@ class DokunOkuViewModel(application: Application) : AndroidViewModel(application
         _statusBanner.value = "Seç ve Dinle hazır — bir öğeye dokunun veya kutu sürükleyin."
     }
 
+    fun startFingerScanNow() {
+        val snap = HyperOsOptimizer.readPermissionSnapshot(appContext)
+        _permissions.value = snap
+        if (!snap.overlayGranted) {
+            _statusBanner.value = "Önce 'Diğer uygulamaların üzerinde göster' iznini verin."
+            HyperOsOptimizer.openOverlayPermissionSettings(appContext)
+            return
+        }
+        if (!snap.accessibilityEnabled) {
+            _statusBanner.value = "Önce Erişilebilirlik iznini açın."
+            HyperOsOptimizer.openAccessibilitySettings(appContext)
+            return
+        }
+        FloatingOverlayService.startFingerScan(appContext)
+        _statusBanner.value = "Parmakla Tara açık — parmağınızı simge ve yazıların üzerinde gezdirin."
+    }
+
     fun readCurrentScreen() {
         val lines = SystemBridge.readActiveScreen()
         _statusBanner.value = if (lines.isNotEmpty()) {

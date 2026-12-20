@@ -19,6 +19,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+data class ScannedNodeHit(
+    val spokenText: String,
+    val bounds: Rect,
+    val uniqueKey: String
+)
+
 /**
  * Hafif süreç içi köprü: SmartReaderAccessibilityService, FloatingOverlayService ve MainActivity arasında
  * tek TTS motoru, canlı alt yazı çubuğu, yeşil odak çerçevesi ve ayar akışını paylaşır.
@@ -153,9 +159,11 @@ object SystemBridge {
     fun performGlobalHome() = accessibilityRef?.performHome() ?: false
     fun performGlobalRecents() = accessibilityRef?.performRecents() ?: false
 
-    fun showFocusBox(rect: Rect) {
-        if (!_settings.value.greenFocusBoxEnabled || !_settings.value.engineEnabled) return
-        accessibilityRef?.showFocusBox(rect)
+    fun showFocusBox(rect: Rect, durationOverrideMs: Long? = null) {
+        val s = _settings.value
+        if (!s.greenFocusBoxEnabled || !s.engineEnabled) return
+        val duration = durationOverrideMs ?: s.focusBoxDurationMs
+        accessibilityRef?.showFocusBox(rect, duration)
     }
 
     fun hideFocusBox() {
@@ -169,6 +177,9 @@ object SystemBridge {
 
     fun findNodeTextAtPoint(x: Int, y: Int): Pair<String, Rect>? =
         accessibilityRef?.findNodeTextAtPoint(x, y)
+
+    fun findNodeForScanAtPoint(x: Int, y: Int): ScannedNodeHit? =
+        accessibilityRef?.findNodeForScanAtPoint(x, y)
 
     fun findNodeTextsInRect(selectionRect: Rect): List<Pair<String, Rect>> =
         accessibilityRef?.findNodeTextsInRect(selectionRect).orEmpty()

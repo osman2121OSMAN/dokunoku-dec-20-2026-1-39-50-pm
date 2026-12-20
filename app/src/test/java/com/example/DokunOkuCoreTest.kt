@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.core.EventDebounceFilter
+import com.example.core.FocusBoxDuration
 import com.example.core.NodeHierarchyResolver
 import com.example.core.NoiseFilter
 import com.example.core.PasswordSpeakMode
@@ -21,13 +22,17 @@ import org.robolectric.RobolectricTestRunner
 class DokunOkuCoreTest {
 
     @Test
-    fun liteDefaults_disableScrollSpamAndEnableLiveCaption() {
+    fun liteDefaults_matchV150Requirements() {
         val defaults = ReaderSettings()
         assertFalse(defaults.announceScrollPosition)
         assertTrue(defaults.liveCaptionEnabled)
         assertTrue(defaults.greenFocusBoxEnabled)
         assertTrue(defaults.clickSoundEnabled)
         assertEquals("tr-TR", defaults.languageTag)
+        assertEquals(700, defaults.debounceWindowMs)
+        assertEquals(FocusBoxDuration.TWO_SEC.durationMs, defaults.focusBoxDurationMs)
+        assertEquals(4, FocusBoxDuration.entries.size)
+        assertEquals(-1L, FocusBoxDuration.UNTIL_NEXT_TAP.durationMs)
     }
 
     @Test
@@ -63,12 +68,16 @@ class DokunOkuCoreTest {
     }
 
     @Test
-    fun debounceFilter_suppressesRapidDuplicates() {
+    fun debounceFilter_suppressesRapidDuplicatesAndSameNodeStateToggleWithin700ms() {
         val filter = EventDebounceFilter()
-        assertTrue(filter.shouldAllow("Kaydet", 1000L, 500))
-        assertFalse(filter.shouldAllow("Kaydet", 1200L, 500))
-        assertTrue(filter.shouldAllow("Kaydet", 1600L, 500))
-        assertTrue(filter.shouldAllow("İptal", 1650L, 500))
+        val key = "com.android.settings|adsız bluetooth cihazlarını göster"
+        assertTrue(filter.shouldAllow("Adsız Bluetooth cihazlarını göster. Kapalı", 1000L, 700, nodeKey = key))
+        assertFalse(filter.shouldAllow("Adsız Bluetooth cihazlarını göster. Açık", 1250L, 700, nodeKey = key))
+        assertFalse(filter.shouldAllow("Adsız Bluetooth cihazlarını göster. Açık", 1650L, 700, nodeKey = key))
+        // After 700ms a deliberate second tap is allowed again
+        assertTrue(filter.shouldAllow("Adsız Bluetooth cihazlarını göster. Kapalı", 1750L, 700, nodeKey = key))
+        // Different item is allowed immediately
+        assertTrue(filter.shouldAllow("İptal", 1800L, 700, nodeKey = "com.android.settings|iptal"))
     }
 
     @Test
@@ -125,18 +134,20 @@ class DokunOkuCoreTest {
     }
 
     @Test
-    fun noiseFilter_blocksImeWindowsAndSelectionToolbar() {
+    fun noiseFilter_blocksSystemUiImeWindowsAndSelectionToolbar() {
         val ownPkg = "com.aistudio.dokunoku.pfrxkt"
 
         assertTrue(NoiseFilter.isKeyboardOrImePackage("com.google.android.inputmethod.latin"))
         assertTrue(NoiseFilter.isKeyboardOrImePackage("com.miui.ime"))
         assertFalse(NoiseFilter.isKeyboardOrImePackage("com.whatsapp"))
 
+        assertTrue(NoiseFilter.isNoisyWindowTransition("com.android.systemui", "Sistem Arayüzü", ownPkg))
+        assertTrue(NoiseFilter.isNoisyWindowTransition("com.miui.home", "Sistem Arayüzü", ownPkg))
         assertTrue(NoiseFilter.isNoisyWindowTransition("com.google.android.inputmethod.latin", "Gboard", ownPkg))
         assertTrue(NoiseFilter.isNoisyWindowTransition("com.whatsapp", "Klavye", ownPkg))
         assertTrue(NoiseFilter.isNoisyWindowTransition("com.whatsapp", "Sağ el", ownPkg))
         assertTrue(NoiseFilter.isNoisyWindowTransition(ownPkg, "Ayarlar", ownPkg))
-        assertFalse(NoiseFilter.isNoisyWindowTransition("com.whatsapp", "WhatsApp", ownPkg))
+        assertFalse(NoiseFilter.isNoisyWindowTransition("com.google.android.apps.messaging", "Mesajlar", ownPkg))
 
         assertTrue(NoiseFilter.isActionModeToolbarLabel("Tümünü seç"))
         assertTrue(NoiseFilter.isActionModeToolbarLabel("Kes"))

@@ -146,9 +146,9 @@ fun DeviceSetupTab(
                     )
                 }
                 Slider(
-                    value = settings.debounceWindowMs.toFloat(),
+                    value = settings.debounceWindowMs.toFloat().coerceIn(300f, 1500f),
                     onValueChange = { v -> onUpdateSettings { it.copy(debounceWindowMs = v.toInt()) } },
-                    valueRange = 200f..1200f,
+                    valueRange = 300f..1500f,
                     modifier = Modifier.testTag("slider_debounce")
                 )
             }

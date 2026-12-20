@@ -58,7 +58,8 @@ class EventProcessor(
                     return
                 }
                 if (!result.shouldSpeak || result.speech.isBlank()) return
-                if (!debounceFilter.shouldAllow(result.speech, event.timestampMs, settings.debounceWindowMs)) {
+                val nodeKey = "${event.node.packageName}|${resolved.text.lowercase()}"
+                if (!debounceFilter.shouldAllow(result.speech, event.timestampMs, settings.debounceWindowMs, nodeKey = nodeKey)) {
                     return
                 }
                 emitSpeech(result.speech, flush = true, isClick = true)
@@ -67,7 +68,7 @@ class EventProcessor(
             is ReaderEvent.WindowTransition -> {
                 if (!settings.announceWindowTransitions) return
                 val speech = "${event.windowTitle}, ${event.transitionType.labelTr}"
-                if (!debounceFilter.shouldAllow(speech, event.timestampMs, maxOf(settings.debounceWindowMs, 650))) {
+                if (!debounceFilter.shouldAllow(speech, event.timestampMs, maxOf(settings.debounceWindowMs, 1500))) {
                     return
                 }
                 emitSpeech(speech, flush = true, isClick = false)
@@ -89,7 +90,8 @@ class EventProcessor(
 
             is ReaderEvent.SelectionChanged -> {
                 val speech = "${event.label}. ${event.selectedState}"
-                if (!debounceFilter.shouldAllow(speech, event.timestampMs, settings.debounceWindowMs)) {
+                val nodeKey = "|${event.label.trim().lowercase()}"
+                if (!debounceFilter.shouldAllow(speech, event.timestampMs, settings.debounceWindowMs, nodeKey = nodeKey)) {
                     return
                 }
                 emitSpeech(speech, flush = true, isClick = true)

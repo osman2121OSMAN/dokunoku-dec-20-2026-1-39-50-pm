@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +48,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.FocusBoxDuration
 import com.example.core.ReaderSettings
 import com.example.hardware.HyperOsOptimizer
 import com.example.hardware.SystemPermissionSnapshot
@@ -52,6 +56,7 @@ import com.example.ui.components.SectionCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.ToggleSettingRow
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeTab(
     settings: ReaderSettings,
@@ -64,6 +69,7 @@ fun HomeTab(
     onUpdateSettings: ((ReaderSettings) -> ReaderSettings) -> Unit,
     onOverlayToggle: (Boolean) -> Unit,
     onStartSelectToSpeak: () -> Unit,
+    onStartFingerScan: () -> Unit,
     onReadScreen: () -> Unit,
     onStopSpeech: () -> Unit,
     onRefreshPermissions: () -> Unit,
@@ -271,6 +277,31 @@ fun HomeTab(
                     onCheckedChange = { checked -> onUpdateSettings { it.copy(greenFocusBoxEnabled = checked) } },
                     testTag = "switch_green_focus_box"
                 )
+                if (settings.greenFocusBoxEnabled) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Yeşil Kutu Görünme Süresi",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FocusBoxDuration.entries.forEach { option ->
+                            FilterChip(
+                                selected = settings.focusBoxDurationMs == option.durationMs,
+                                onClick = {
+                                    onUpdateSettings { it.copy(focusBoxDurationMs = option.durationMs) }
+                                },
+                                label = { Text(option.labelTr) },
+                                modifier = Modifier.testTag("focus_duration_${option.name.lowercase()}")
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                 ToggleSettingRow(
                     title = "Kısa \"Tık\" Sesi",
@@ -290,32 +321,46 @@ fun HomeTab(
             }
         }
 
-        // Floating button / Select to Speak card
+        // Floating button / Select to Speak + Finger Scan card
         item {
             SectionCard(
-                title = "Yüzen Düğme (Seç ve Dinle)",
+                title = "Yüzen Düğme (Tara & Seç ve Dinle)",
                 subtitle = if (overlayRunning) "Tüm uygulamaların üzerinde aktif." else "Kapalı — açtığınızda küçük mavi düğme görünür.",
                 icon = Icons.Rounded.Star,
                 accent = MaterialTheme.colorScheme.primary
             ) {
                 ToggleSettingRow(
                     title = "Yüzen Düğmeyi Göster",
-                    description = "Sürüklenebilir Seç ve Dinle düğmesi (uzun basınca hızlı menü açılır).",
+                    description = "Sürüklenebilir düğme (Tara / Oynat / Menü / Kapat).",
                     checked = settings.floatingBubbleEnabled && overlayRunning,
                     onCheckedChange = onOverlayToggle,
                     testTag = "switch_floating_overlay"
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                Button(
-                    onClick = onStartSelectToSpeak,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("start_select_to_speak_button")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Seç ve Dinle Başlat")
+                    Button(
+                        onClick = onStartFingerScan,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("start_finger_scan_button")
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Parmakla Tara")
+                    }
+                    FilledTonalButton(
+                        onClick = onStartSelectToSpeak,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("start_select_to_speak_button")
+                    ) {
+                        Text("Seç ve Dinle")
+                    }
                 }
             }
         }

@@ -194,6 +194,7 @@ private fun DokunOkuLiteApp(vm: DokunOkuViewModel) {
                                 onUpdateSettings = vm::updateSettings,
                                 onOverlayToggle = vm::setSystemOverlayEnabled,
                                 onStartSelectToSpeak = vm::startSelectToSpeakNow,
+                                onStartFingerScan = vm::startFingerScanNow,
                                 onReadScreen = vm::readCurrentScreen,
                                 onStopSpeech = vm::stopAllSpeech,
                                 onRefreshPermissions = vm::refreshSystemStatus

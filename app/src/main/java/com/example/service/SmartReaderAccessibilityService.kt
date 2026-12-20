@@ -9,26 +9,32 @@ import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.example.core.NoiseFilter
 import com.example.core.ReaderEvent
 import com.example.core.SemanticNode
 import com.example.core.TransitionType
 
 /**
- * DokunOku Lite v1.4.0 — Gerçek sistem geneli tek dokunuşlu AccessibilityService.
- * - FLAG_REQUEST_TOUCH_EXPLORATION_MODE kesinlikle kapalı (geri tuşu ve tüm butonlar tek tıkla çalışır).
- * - Yeşil odak kutusu SADECE gerçek dokunuşta (TYPE_VIEW_CLICKED) source.refresh() ile taze koordinata çizilir.
- * - Klavye ve "Tümünü seç / Kes / Kopyala" araç çubuğuna ASLA kendi kendine fırlamaz.
- * - TYPE_VIEW_SCROLLED varsayılan olarak kapalıdır.
- * - Ekranın altında dokunmayı engellemeyen Canlı Alt Yazı çubuğu içerir.
+ * DokunOku Lite v1.5.0 — Gerçek sistem geneli tek dokunuşlu AccessibilityService.
+ * - FLAG_REQUEST_TOUCH_EXPLORATION_MODE kesinlikle kapalı.
+ * - TYPE_VIEW_CLICKED ile source?.refresh() taze koordinata yeşil odak kutusu çizer (boş düğümlere çizmez).
+ * - Multi-window tarama (`windows` + `rootInActiveWindow`) ile Select-to-Speak ve Parmakla Tara tüm uygulamalarda çalışır.
+ * - Rect.intersects + text/contentDescription/stateDescription birleştirme ile Mesajlar ve kısmi SMS balonları okunur.
+ * - 700 ms akıllı düğüm + metin debounce ile Bluetooth vb. anahtarlar yalnızca 1 kez okunur.
  */
 class SmartReaderAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var focusBox: FocusBoxOverlayController? = null
     private var liveCaption: LiveCaptionOverlayController? = null
+
     private var lastWindowPkg: String = ""
+    private var lastWindowTitle: String = ""
+    private var lastWindowTimeMs: Long = 0L
+
     private var lastTapRect: Rect? = null
+    private var lastTapLabelKey: String = ""
     private var lastTapTimeMs: Long = 0L
 
     override fun onServiceConnected() {
@@ -38,7 +44,6 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         liveCaption = LiveCaptionOverlayController(this)
         SystemBridge.attachAccessibilityService(this)
 
-        // Çift tıklama / dokunma keşfi çalışma zamanında da kesinlikle kapalı kalır.
         runCatching {
             val info = serviceInfo
             if (info != null) {
@@ -64,20 +69,22 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString().orEmpty()
         val processor = SystemBridge.eventProcessor ?: return
 
-        // Klavye / IME paketlerinden gelen olayları her zaman sessizce atla
         if (NoiseFilter.isKeyboardOrImePackage(pkg)) return
 
         val source = runCatching { event.source }.getOrNull()
         try {
             when (event.eventType) {
                 AccessibilityEvent.TYPE_VIEW_CLICKED -> {
-                    // Taze ekran koordinatları için refresh() çağır
                     source?.refresh()
 
-                    val semantic = extractSemanticNode(event, source, pkg, maxDepth = 4)
-                    val labelCandidate = semantic.text.orEmpty().ifBlank { semantic.contentDescription.orEmpty() }
+                    val semantic = extractSemanticNode(event, source, pkg, maxDepth = 5)
+                    val combinedParts = listOfNotNull(
+                        semantic.text?.takeIf { it.isNotBlank() },
+                        semantic.contentDescription?.takeIf { it.isNotBlank() },
+                        semantic.children.firstOrNull()?.text?.takeIf { it.isNotBlank() }
+                    )
+                    val labelCandidate = combinedParts.firstOrNull().orEmpty()
 
-                    // "Tümünü seç / Kes / Kopyala / Yapıştır" gibi sistem araç çubuklarını atla
                     if (NoiseFilter.isActionModeToolbarLabel(
                             text = labelCandidate,
                             viewId = source?.viewIdResourceName,
@@ -87,23 +94,28 @@ class SmartReaderAccessibilityService : AccessibilityService() {
                         return
                     }
 
-                    // Gerçek dokunuşta yeşil odak kutusunu çiz ve kısa "tık" sesi çal
-                    if (source != null) {
-                        val bounds = Rect()
-                        source.getBoundsInScreen(bounds)
-                        val now = System.currentTimeMillis()
-                        val isDuplicateTap = lastTapRect == bounds && (now - lastTapTimeMs) < settings.debounceWindowMs
-                        if (!bounds.isEmpty && bounds.width() > 4 && bounds.height() > 4 && !isDuplicateTap) {
-                            lastTapRect = Rect(bounds)
-                            lastTapTimeMs = now
-                            if (settings.greenFocusBoxEnabled) {
-                                focusBox?.show(bounds, durationMs = 1500L)
-                            }
-                            if (settings.clickSoundEnabled) {
-                                SystemBridge.cuesManager?.playFocusTick()
-                            }
+                    val now = System.currentTimeMillis()
+                    val bounds = resolveCleanTapBounds(source)
+                    val tapKey = "${pkg}|${labelCandidate.lowercase()}"
+                    val isSameTapWindow = (now - lastTapTimeMs) < settings.debounceWindowMs &&
+                        ((bounds != null && lastTapRect == bounds) ||
+                            (labelCandidate.isNotBlank() && lastTapLabelKey == tapKey))
+
+                    if (isSameTapWindow) return
+
+                    lastTapTimeMs = now
+                    if (labelCandidate.isNotBlank()) lastTapLabelKey = tapKey
+                    if (bounds != null) lastTapRect = Rect(bounds)
+
+                    if (labelCandidate.isNotBlank() && bounds != null) {
+                        if (settings.greenFocusBoxEnabled) {
+                            focusBox?.show(bounds, durationMs = settings.focusBoxDurationMs)
+                        }
+                        if (settings.clickSoundEnabled) {
+                            SystemBridge.cuesManager?.playFocusTick()
                         }
                     }
+
                     processor.dispatch(ReaderEvent.ViewClicked(semantic))
                 }
 
@@ -115,34 +127,42 @@ class SmartReaderAccessibilityService : AccessibilityService() {
                     }
                     if (NoiseFilter.isNoisyWindowTransition(pkg, title, packageName)) return
 
-                    if (pkg != lastWindowPkg) {
-                        val transition = when {
-                            pkg.contains("launcher") -> TransitionType.HOME
-                            pkg.contains("systemui") && title.lowercase().contains("son") -> TransitionType.RECENTS
-                            else -> TransitionType.APP_OPENED
-                        }
-                        lastWindowPkg = pkg
-                        processor.dispatch(ReaderEvent.WindowTransition(title, transition, pkg))
+                    val now = System.currentTimeMillis()
+                    val isRepeatWindow = (title.equals(lastWindowTitle, ignoreCase = true) || pkg == lastWindowPkg) &&
+                        (now - lastWindowTimeMs) < 2500L
+                    if (isRepeatWindow) return
+
+                    val transition = when {
+                        pkg.contains("launcher") -> TransitionType.HOME
+                        else -> TransitionType.APP_OPENED
                     }
+                    lastWindowPkg = pkg
+                    lastWindowTitle = title
+                    lastWindowTimeMs = now
+                    processor.dispatch(ReaderEvent.WindowTransition(title, transition, pkg))
                 }
 
                 AccessibilityEvent.TYPE_VIEW_SELECTED -> {
+                    source?.refresh()
                     val label = event.text.joinToString(" ").trim()
                         .ifBlank { source?.contentDescription?.toString()?.trim().orEmpty() }
                     if (label.isBlank() || NoiseFilter.isActionModeToolbarLabel(label)) return
-                    val state = when {
-                        source?.isChecked == true -> "Açık"
-                        source?.isCheckable == true -> "Kapalı"
-                        source?.isSelected == true -> "Seçili"
-                        else -> ""
+
+                    val now = System.currentTimeMillis()
+                    val tapKey = "${pkg}|${label.lowercase()}"
+                    if ((now - lastTapTimeMs) < settings.debounceWindowMs && lastTapLabelKey == tapKey) {
+                        return
                     }
+
+                    val state = buildStateLabel(source).orEmpty()
                     if (state.isNotBlank()) {
+                        lastTapTimeMs = now
+                        lastTapLabelKey = tapKey
                         processor.dispatch(ReaderEvent.SelectionChanged(label, state))
                     }
                 }
 
                 AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
-                    // Varsayılan KAPALI — kullanıcı açıkça açarsa çalışır
                     if (!settings.announceScrollPosition) return
                     val total = event.itemCount
                     val from = event.fromIndex
@@ -164,8 +184,44 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun showFocusBox(rect: Rect) {
-        focusBox?.show(rect, durationMs = 1500L)
+    /**
+     * Diyalog veya normal görünümlerde taze koordinat döndürür;
+     * boş, çok küçük veya tüm ekranı kaplayan boş konteynerlere yeşil kutu çizilmesini önler.
+     */
+    private fun resolveCleanTapBounds(source: AccessibilityNodeInfo?): Rect? {
+        if (source == null) return null
+        val dm = resources.displayMetrics
+        val rect = Rect()
+        source.getBoundsInScreen(rect)
+        if (!rect.isEmpty && rect.width() > 6 && rect.height() > 6 &&
+            rect.right > 0 && rect.bottom > 0 &&
+            !(rect.width() >= dm.widthPixels - 8 && rect.height() >= dm.heightPixels - 8)
+        ) {
+            return rect
+        }
+        // Eğer kök/kapsayıcı tüm ekran boyundaysa ilk etiketli alt öğenin taze koordinatını dene
+        for (i in 0 until source.childCount) {
+            val child = source.getChild(i) ?: continue
+            try {
+                child.refresh()
+                val childRect = Rect()
+                child.getBoundsInScreen(childRect)
+                val label = extractCombinedLabel(child)
+                if (label.isNotBlank() && !childRect.isEmpty &&
+                    childRect.width() > 6 && childRect.height() > 6 &&
+                    !(childRect.width() >= dm.widthPixels - 8 && childRect.height() >= dm.heightPixels - 8)
+                ) {
+                    return childRect
+                }
+            } finally {
+                safeRecycle(child)
+            }
+        }
+        return null
+    }
+
+    fun showFocusBox(rect: Rect, durationMs: Long = SystemBridge.settings.value.focusBoxDurationMs) {
+        focusBox?.show(rect, durationMs = durationMs)
     }
 
     fun hideFocusBox() {
@@ -180,51 +236,172 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         liveCaption?.hide()
     }
 
-    fun findNodeTextAtPoint(x: Int, y: Int): Pair<String, Rect>? {
-        val root = rootInActiveWindow ?: return null
-        val candidates = mutableListOf<Pair<String, Rect>>()
-        try {
-            collectNodesInPoint(root, x, y, candidates, 0)
-        } finally {
-            safeRecycle(root)
+    /**
+     * Kendi overlay pencerelerimizi ve klavyeyi atlayarak ekrandaki gerçek uygulama kök düğümlerini döndürür.
+     */
+    private fun collectCandidateRoots(
+        filterRect: Rect? = null,
+        pointX: Int? = null,
+        pointY: Int? = null
+    ): List<AccessibilityNodeInfo> {
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        val windowList = runCatching { windows }.getOrNull().orEmpty()
+            .sortedByDescending { it.layer }
+
+        for (win in windowList) {
+            val type = win.type
+            if (type != AccessibilityWindowInfo.TYPE_APPLICATION &&
+                type != AccessibilityWindowInfo.TYPE_SYSTEM
+            ) {
+                continue
+            }
+            val winBounds = Rect()
+            win.getBoundsInScreen(winBounds)
+            if (filterRect != null && !winBounds.isEmpty && !Rect.intersects(winBounds, filterRect)) {
+                continue
+            }
+            if (pointX != null && pointY != null && !winBounds.isEmpty && !winBounds.contains(pointX, pointY)) {
+                continue
+            }
+            val root = runCatching { win.root }.getOrNull() ?: continue
+            val rootPkg = root.packageName?.toString().orEmpty()
+            if (rootPkg == packageName || NoiseFilter.isKeyboardOrImePackage(rootPkg)) {
+                safeRecycle(root)
+                continue
+            }
+            root.refresh()
+            roots.add(root)
         }
-        return candidates.minByOrNull { (_, r) -> r.width().toLong() * r.height().toLong() }
+
+        if (roots.isEmpty()) {
+            val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
+            if (activeRoot != null) {
+                val rootPkg = activeRoot.packageName?.toString().orEmpty()
+                if (rootPkg != packageName && !NoiseFilter.isKeyboardOrImePackage(rootPkg)) {
+                    activeRoot.refresh()
+                    roots.add(activeRoot)
+                } else {
+                    safeRecycle(activeRoot)
+                }
+            }
+        }
+        return roots
     }
 
-    private fun collectNodesInPoint(
+    fun findNodeTextAtPoint(x: Int, y: Int): Pair<String, Rect>? {
+        val hit = findNodeForScanAtPoint(x, y) ?: return null
+        return hit.spokenText to hit.bounds
+    }
+
+    /**
+     * Parmakla Tara (Gezdirerek Oku) ve Seç-Dinle tek dokunuş için en küçük/spesifik düğümü bulur.
+     */
+    fun findNodeForScanAtPoint(x: Int, y: Int): ScannedNodeHit? {
+        val roots = collectCandidateRoots(pointX = x, pointY = y)
+        if (roots.isEmpty()) return null
+
+        val dm = resources.displayMetrics
+        val candidates = mutableListOf<ScanCandidate>()
+        try {
+            for (root in roots) {
+                collectScanCandidatesAtPoint(root, x, y, dm.widthPixels, dm.heightPixels, candidates, 0)
+            }
+        } finally {
+            roots.forEach { safeRecycle(it) }
+        }
+
+        val best = candidates.minWithOrNull(
+            compareBy<ScanCandidate> { it.area }
+                .thenByDescending { it.depth }
+        ) ?: return null
+
+        val key = "${best.pkg}|${best.bounds.flattenToString()}|${best.label.lowercase()}"
+        return ScannedNodeHit(
+            spokenText = best.label,
+            bounds = best.bounds,
+            uniqueKey = key
+        )
+    }
+
+    private data class ScanCandidate(
+        val label: String,
+        val bounds: Rect,
+        val pkg: String,
+        val area: Long,
+        val depth: Int
+    )
+
+    private fun collectScanCandidatesAtPoint(
         node: AccessibilityNodeInfo?,
         x: Int,
         y: Int,
-        out: MutableList<Pair<String, Rect>>,
+        screenW: Int,
+        screenH: Int,
+        out: MutableList<ScanCandidate>,
         depth: Int
     ) {
-        if (node == null || depth > 14) return
+        if (node == null || depth > 36) return
         if (!node.isVisibleToUser) return
+
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        if (!rect.contains(x, y)) return
-        val label = extractBestLabel(node)
-        if (label.isNotBlank() && !NoiseFilter.isActionModeToolbarLabel(label)) {
-            out.add(label to Rect(rect))
+        if (rect.isEmpty || !rect.contains(x, y)) return
+
+        val isWholeScreenWrapper = rect.width() >= screenW - 12 && rect.height() >= screenH - 12
+        val label = extractCombinedLabel(node)
+        if (label.isNotBlank() &&
+            !isWholeScreenWrapper &&
+            !NoiseFilter.isActionModeToolbarLabel(label, node.viewIdResourceName, node.className?.toString())
+        ) {
+            val area = rect.width().toLong().coerceAtLeast(1L) * rect.height().toLong().coerceAtLeast(1L)
+            out.add(
+                ScanCandidate(
+                    label = label,
+                    bounds = Rect(rect),
+                    pkg = node.packageName?.toString().orEmpty(),
+                    area = area,
+                    depth = depth
+                )
+            )
         }
+
         for (i in 0 until node.childCount) {
             val child = node.getChild(i)
             try {
-                collectNodesInPoint(child, x, y, out, depth + 1)
+                collectScanCandidatesAtPoint(child, x, y, screenW, screenH, out, depth + 1)
             } finally {
                 safeRecycle(child)
             }
         }
     }
 
+    /**
+     * Seç ve Dinle yeşil dikdörtgeni için:
+     * Rect.intersects(target, rect) kullanarak kısmi seçilmiş uzun SMS balonlarını bile yakalar.
+     */
     fun findNodeTextsInRect(selectionRect: Rect): List<Pair<String, Rect>> {
-        val root = rootInActiveWindow ?: return emptyList()
+        val normalizedTarget = Rect(
+            minOf(selectionRect.left, selectionRect.right),
+            minOf(selectionRect.top, selectionRect.bottom),
+            maxOf(selectionRect.left, selectionRect.right),
+            maxOf(selectionRect.top, selectionRect.bottom)
+        )
+        if (normalizedTarget.width() < 2) normalizedTarget.right = normalizedTarget.left + 4
+        if (normalizedTarget.height() < 2) normalizedTarget.bottom = normalizedTarget.top + 4
+
+        val roots = collectCandidateRoots(filterRect = normalizedTarget)
+        if (roots.isEmpty()) return emptyList()
+
+        val dm = resources.displayMetrics
         val found = LinkedHashMap<String, Rect>()
         try {
-            collectNodesInRect(root, selectionRect, found, 0)
+            for (root in roots) {
+                collectNodesInRect(root, normalizedTarget, dm.widthPixels, dm.heightPixels, found, 0)
+            }
         } finally {
-            safeRecycle(root)
+            roots.forEach { safeRecycle(it) }
         }
+
         return found.entries
             .sortedWith(compareBy({ it.value.top }, { it.value.left }))
             .map { it.key to it.value }
@@ -233,45 +410,68 @@ class SmartReaderAccessibilityService : AccessibilityService() {
     private fun collectNodesInRect(
         node: AccessibilityNodeInfo?,
         target: Rect,
+        screenW: Int,
+        screenH: Int,
         out: MutableMap<String, Rect>,
         depth: Int
-    ) {
-        if (node == null || depth > 14 || out.size >= 50) return
-        if (!node.isVisibleToUser) return
+    ): Boolean {
+        if (node == null || depth > 36 || out.size >= 80) return false
+        if (!node.isVisibleToUser) return false
+
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        if (!Rect.intersects(rect, target)) return
+        if (rect.isEmpty || !Rect.intersects(target, rect)) return false
 
-        val label = extractBestLabel(node)
-        if (label.isNotBlank() && !NoiseFilter.isActionModeToolbarLabel(label) && node.childCount == 0) {
-            out.putIfAbsent(label, Rect(rect))
-        }
+        var childContributed = false
         for (i in 0 until node.childCount) {
             val child = node.getChild(i)
             try {
-                collectNodesInRect(child, target, out, depth + 1)
+                if (collectNodesInRect(child, target, screenW, screenH, out, depth + 1)) {
+                    childContributed = true
+                }
             } finally {
                 safeRecycle(child)
             }
         }
+
+        val isWholeScreenWrapper = rect.width() >= screenW - 12 && rect.height() >= screenH - 12
+        if (isWholeScreenWrapper) return childContributed
+
+        val ownPrimary = extractCombinedLabel(node)
+        if (ownPrimary.isNotBlank() &&
+            !NoiseFilter.isActionModeToolbarLabel(ownPrimary, node.viewIdResourceName, node.className?.toString())
+        ) {
+            // Alt düğüm metin eklemediyse veya bu düğümün kendi doğrudan metni varsa (ör. uzun SMS balonu) ekle
+            val hasDirectText = !node.text.isNullOrBlank()
+            if (!childContributed || hasDirectText || node.childCount == 0) {
+                if (!out.containsKey(ownPrimary)) {
+                    out[ownPrimary] = Rect(rect)
+                    return true
+                }
+            }
+        }
+        return childContributed
     }
 
     fun collectActiveWindowTexts(): List<String> {
-        val root = rootInActiveWindow ?: return emptyList()
+        val roots = collectCandidateRoots()
+        if (roots.isEmpty()) return emptyList()
         val lines = LinkedHashSet<String>()
         try {
-            collectTextsRecursive(root, lines, 0)
+            for (root in roots) {
+                collectTextsRecursive(root, lines, 0)
+            }
         } finally {
-            safeRecycle(root)
+            roots.forEach { safeRecycle(it) }
         }
         return lines.toList()
     }
 
     private fun collectTextsRecursive(node: AccessibilityNodeInfo?, out: MutableSet<String>, depth: Int) {
-        if (node == null || depth > 14 || out.size >= 60) return
+        if (node == null || depth > 32 || out.size >= 80) return
         if (!node.isVisibleToUser) return
-        val best = extractBestLabel(node)
-        if (best.length >= 2 && !NoiseFilter.isActionModeToolbarLabel(best)) {
+        val best = extractCombinedLabel(node)
+        if (best.length >= 2 && !NoiseFilter.isActionModeToolbarLabel(best, node.viewIdResourceName, node.className?.toString())) {
             out.add(best)
         }
         for (i in 0 until node.childCount) {
@@ -288,11 +488,36 @@ class SmartReaderAccessibilityService : AccessibilityService() {
     fun performHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
     fun performRecents(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
 
-    private fun extractBestLabel(node: AccessibilityNodeInfo): String {
+    /**
+     * node.text, node.contentDescription ve node.stateDescription alanlarını tekrarsız birleştirir.
+     */
+    private fun extractCombinedLabel(node: AccessibilityNodeInfo): String {
         if (node.isPassword) return "Şifre alanı"
+        val parts = LinkedHashSet<String>()
+
         val t = node.text?.toString()?.trim().orEmpty()
-        if (t.isNotBlank()) return t
-        return node.contentDescription?.toString()?.trim().orEmpty()
+        if (t.isNotBlank()) parts.add(t)
+
+        val cd = node.contentDescription?.toString()?.trim().orEmpty()
+        if (cd.isNotBlank() && parts.none { it.equals(cd, ignoreCase = true) || cd.contains(it, ignoreCase = true) }) {
+            if (parts.any { it.contains(cd, ignoreCase = true) }) {
+                // parts already contains a superset
+            } else {
+                parts.add(cd)
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val sd = node.stateDescription?.toString()?.trim().orEmpty()
+            if (sd.isNotBlank() && parts.none { it.contains(sd, ignoreCase = true) }) {
+                parts.add(sd)
+            }
+        }
+
+        if (parts.isEmpty() && node.isCheckable) {
+            return if (node.isChecked) "Açık" else "Kapalı"
+        }
+        return parts.joinToString(". ")
     }
 
     private fun extractSemanticNode(
@@ -302,7 +527,11 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         maxDepth: Int
     ): SemanticNode {
         val viewId = source?.viewIdResourceName ?: "${pkg}_${event.className ?: "node"}"
-        val eventText = event.text.joinToString(" ").trim().takeIf { it.isNotBlank() }
+        val eventText = event.text
+            .mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotBlank() } }
+            .distinct()
+            .joinToString(". ")
+            .takeIf { it.isNotBlank() }
         val desc = event.contentDescription?.toString()?.trim()?.takeIf { it.isNotBlank() }
             ?: source?.contentDescription?.toString()?.trim()?.takeIf { it.isNotBlank() }
         val directText = eventText ?: source?.text?.toString()?.trim()?.takeIf { it.isNotBlank() }
@@ -310,8 +539,11 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         val state = buildStateLabel(source)
         val (inCol, colIndex, colCount) = resolveCollectionMeta(source)
 
+        // Mesajlar sohbet listesi gibi çoklu alt metin içeren satırlarda tüm alt etiketleri birleştir
         val resolvedChildText = if (directText == null && desc == null && source != null && !isPwd) {
-            findChildText(source, 0, maxDepth)
+            val collected = LinkedHashSet<String>()
+            collectRowChildLabels(source, collected, 0, maxDepth)
+            collected.take(6).joinToString(". ").takeIf { it.isNotBlank() }
         } else null
 
         val children = if (!resolvedChildText.isNullOrBlank()) {
@@ -351,22 +583,30 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         return Triple(rowIndex != null && rowCount != null, rowIndex, rowCount)
     }
 
-    private fun findChildText(node: AccessibilityNodeInfo, depth: Int, maxDepth: Int): String? {
-        if (depth >= maxDepth) return null
+    private fun collectRowChildLabels(
+        node: AccessibilityNodeInfo,
+        out: MutableSet<String>,
+        depth: Int,
+        maxDepth: Int
+    ) {
+        if (depth >= maxDepth || out.size >= 6) return
         for (i in 0 until node.childCount) {
+            if (out.size >= 6) return
             val child = node.getChild(i) ?: continue
             try {
-                if (child.isPassword) return "Şifre alanı"
-                val t = child.text?.toString()?.trim()?.takeIf { it.isNotBlank() }
-                    ?: child.contentDescription?.toString()?.trim()?.takeIf { it.isNotBlank() }
-                if (t != null) return t
-                val nested = findChildText(child, depth + 1, maxDepth)
-                if (nested != null) return nested
+                if (child.isPassword) {
+                    out.add("Şifre alanı")
+                    continue
+                }
+                val label = extractCombinedLabel(child)
+                if (label.isNotBlank() && !NoiseFilter.isActionModeToolbarLabel(label)) {
+                    out.add(label)
+                }
+                collectRowChildLabels(child, out, depth + 1, maxDepth)
             } finally {
                 safeRecycle(child)
             }
         }
-        return null
     }
 
     private fun buildStateLabel(source: AccessibilityNodeInfo?): String? {

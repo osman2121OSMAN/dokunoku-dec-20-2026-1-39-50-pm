@@ -111,6 +111,18 @@ sealed interface ReaderEvent {
     ) : ReaderEvent
 }
 
+enum class FocusBoxDuration(val durationMs: Long, val labelTr: String) {
+    ONE_SEC(1000L, "1 sn"),
+    TWO_SEC(2000L, "2 sn"),
+    FOUR_SEC(4000L, "4 sn"),
+    UNTIL_NEXT_TAP(-1L, "Bir sonraki tıklamaya kadar");
+
+    companion object {
+        fun fromMs(ms: Long): FocusBoxDuration =
+            entries.firstOrNull { it.durationMs == ms } ?: TWO_SEC
+    }
+}
+
 data class ReaderSettings(
     val engineEnabled: Boolean = true,
     val optionalFocusModeEnabled: Boolean = false,
@@ -120,11 +132,14 @@ data class ReaderSettings(
     val announceCollectionIndex: Boolean = true,
     val announceElementRole: Boolean = false,
     val announceHints: Boolean = false,
-    val debounceWindowMs: Int = 500,
+    // v1.5.0: Tekrarlı anahtar/buton okumasını önlemek için varsayılan 700 ms
+    val debounceWindowMs: Int = 700,
     val reduceDelayMs: Int = 0,
     val greenFocusBoxEnabled: Boolean = true,
+    // v1.5.0: Varsayılan 2 sn (1 sn / 2 sn / 4 sn / Bir sonraki tıklamaya kadar)
+    val focusBoxDurationMs: Long = FocusBoxDuration.TWO_SEC.durationMs,
     val clickSoundEnabled: Boolean = true,
-    // Videodaki yeni istek: Canlı alt yazı / konuşma çıktısı çubuğu (varsayılan AÇIK)
+    // Canlı alt yazı / konuşma çıktısı çubuğu (varsayılan AÇIK)
     val liveCaptionEnabled: Boolean = true,
     val unlabeledIconPolicy: UnlabeledIconPolicy = UnlabeledIconPolicy.SILENT,
     val verbosityProfile: VerbosityProfile = VerbosityProfile.MEDIUM,

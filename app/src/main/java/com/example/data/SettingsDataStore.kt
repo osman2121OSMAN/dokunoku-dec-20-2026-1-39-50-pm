@@ -7,8 +7,10 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.FocusBoxDuration
 import com.example.core.ReaderSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -17,7 +19,7 @@ private val Context.dokunOkuDataStore: DataStore<Preferences> by preferencesData
 
 /**
  * Hafif DataStore<Preferences> ayar deposu.
- * Sadece çekirdek DokunOku Lite ayarlarını saklar; eski sürümle aynı dosya adını kullanarak veri kaybını önler.
+ * Eski sürümle aynı dosya adını kullanarak yükseltmelerde kullanıcı verilerini korur.
  */
 class SettingsDataStore(private val context: Context) {
     private object Keys {
@@ -25,8 +27,9 @@ class SettingsDataStore(private val context: Context) {
         val ANNOUNCE_SCROLL = booleanPreferencesKey("announce_scroll_lite")
         val ANNOUNCE_TRANSITIONS = booleanPreferencesKey("announce_transitions")
         val ANNOUNCE_INDEX = booleanPreferencesKey("announce_index")
-        val DEBOUNCE_MS = intPreferencesKey("debounce_ms")
+        val DEBOUNCE_MS = intPreferencesKey("debounce_ms_v2")
         val GREEN_FOCUS_BOX = booleanPreferencesKey("green_focus_box")
+        val FOCUS_BOX_DURATION_MS = longPreferencesKey("focus_box_duration_ms")
         val CLICK_SOUND = booleanPreferencesKey("click_sound")
         val LIVE_CAPTION = booleanPreferencesKey("live_caption_enabled")
         val TTS_ENGINE = stringPreferencesKey("tts_engine")
@@ -44,8 +47,9 @@ class SettingsDataStore(private val context: Context) {
             announceScrollPosition = p[Keys.ANNOUNCE_SCROLL] ?: false,
             announceWindowTransitions = p[Keys.ANNOUNCE_TRANSITIONS] ?: true,
             announceCollectionIndex = p[Keys.ANNOUNCE_INDEX] ?: true,
-            debounceWindowMs = p[Keys.DEBOUNCE_MS] ?: 500,
+            debounceWindowMs = p[Keys.DEBOUNCE_MS] ?: 700,
             greenFocusBoxEnabled = p[Keys.GREEN_FOCUS_BOX] ?: true,
+            focusBoxDurationMs = p[Keys.FOCUS_BOX_DURATION_MS] ?: FocusBoxDuration.TWO_SEC.durationMs,
             clickSoundEnabled = p[Keys.CLICK_SOUND] ?: true,
             liveCaptionEnabled = p[Keys.LIVE_CAPTION] ?: true,
             selectedTtsEngine = p[Keys.TTS_ENGINE] ?: "",
@@ -66,6 +70,7 @@ class SettingsDataStore(private val context: Context) {
             p[Keys.ANNOUNCE_INDEX] = settings.announceCollectionIndex
             p[Keys.DEBOUNCE_MS] = settings.debounceWindowMs
             p[Keys.GREEN_FOCUS_BOX] = settings.greenFocusBoxEnabled
+            p[Keys.FOCUS_BOX_DURATION_MS] = settings.focusBoxDurationMs
             p[Keys.CLICK_SOUND] = settings.clickSoundEnabled
             p[Keys.LIVE_CAPTION] = settings.liveCaptionEnabled
             p[Keys.TTS_ENGINE] = settings.selectedTtsEngine
