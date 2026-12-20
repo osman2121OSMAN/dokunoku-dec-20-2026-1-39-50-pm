@@ -124,11 +124,26 @@ class SmartReaderAccessibilityService : AccessibilityService() {
                 }
 
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                    if (!settings.announceWindowTransitions) return
                     val appLabel = resolveAppLabel(pkg)
                     val title = appLabel.ifBlank {
                         event.text.joinToString(" ").trim()
                     }
+                    val isRealWindowSwitch = pkg.isNotBlank() && pkg != lastWindowPkg &&
+                        !NoiseFilter.isKeyboardOrImePackage(pkg) &&
+                        pkg != "com.android.systemui"
+
+                    // Ekran/uygulama değiştiğinde eski yeşil odak kutusunu anında temizle (Akbank SMS -> Ana Ekran vb.)
+                    if (isRealWindowSwitch) {
+                        focusBox?.hideImmediate()
+                    }
+
+                    // Ana ekrana dönüldüğünde önceki uygulamanın yarım kalan uzun SMS okumasını sustur
+                    val isHomePackage = pkg.contains("launcher") || pkg == "com.miui.home" || pkg == "com.mi.android.globallauncher"
+                    if (isRealWindowSwitch && isHomePackage && settings.stopSpeechOnHomeReturn) {
+                        SystemBridge.stopAllSpeech()
+                    }
+
+                    if (!settings.announceWindowTransitions) return
                     if (NoiseFilter.isNoisyWindowTransition(pkg, title, packageName)) return
 
                     val now = System.currentTimeMillis()
@@ -137,7 +152,7 @@ class SmartReaderAccessibilityService : AccessibilityService() {
                     if (isRepeatWindow) return
 
                     val transition = when {
-                        pkg.contains("launcher") -> TransitionType.HOME
+                        isHomePackage -> TransitionType.HOME
                         else -> TransitionType.APP_OPENED
                     }
                     lastWindowPkg = pkg
@@ -188,22 +203,28 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun statusBarHeightPx(): Int {
+        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (resId > 0) resources.getDimensionPixelSize(resId) else 72
+    }
+
     /**
      * Diyalog veya normal görünümlerde taze koordinat döndürür;
-     * boş, çok küçük veya tüm ekranı kaplayan boş konteynerlere yeşil kutu çizilmesini önler.
+     * boş, çok küçük, status bar üstüne taşan veya tüm ekranı kaplayan konteynerlere yeşil kutu çizilmesini önler.
      */
     private fun resolveCleanTapBounds(source: AccessibilityNodeInfo?): Rect? {
         if (source == null) return null
         val dm = resources.displayMetrics
+        val statusBarH = statusBarHeightPx()
         val rect = Rect()
         source.getBoundsInScreen(rect)
-        if (!rect.isEmpty && rect.width() > 6 && rect.height() > 6 &&
-            rect.right > 0 && rect.bottom > 0 &&
-            !(rect.width() >= dm.widthPixels - 8 && rect.height() >= dm.heightPixels - 8)
+        if (ScanHelpers.isValidFocusBoxBounds(
+                rect.left, rect.top, rect.right, rect.bottom,
+                dm.widthPixels, dm.heightPixels, statusBarH, hasLabel = true
+            )
         ) {
             return rect
         }
-        // Eğer kök/kapsayıcı tüm ekran boyundaysa ilk etiketli alt öğenin taze koordinatını dene
         for (i in 0 until source.childCount) {
             val child = source.getChild(i) ?: continue
             try {
@@ -211,9 +232,10 @@ class SmartReaderAccessibilityService : AccessibilityService() {
                 val childRect = Rect()
                 child.getBoundsInScreen(childRect)
                 val label = extractCombinedLabel(child)
-                if (label.isNotBlank() && !childRect.isEmpty &&
-                    childRect.width() > 6 && childRect.height() > 6 &&
-                    !(childRect.width() >= dm.widthPixels - 8 && childRect.height() >= dm.heightPixels - 8)
+                if (ScanHelpers.isValidFocusBoxBounds(
+                        childRect.left, childRect.top, childRect.right, childRect.bottom,
+                        dm.widthPixels, dm.heightPixels, statusBarH, hasLabel = label.isNotBlank()
+                    )
                 ) {
                     return childRect
                 }
@@ -230,6 +252,10 @@ class SmartReaderAccessibilityService : AccessibilityService() {
 
     fun hideFocusBox() {
         focusBox?.hide()
+    }
+
+    fun hideFocusBoxImmediate() {
+        focusBox?.hideImmediate()
     }
 
     fun showLiveCaption(text: String) {
@@ -272,7 +298,8 @@ class SmartReaderAccessibilityService : AccessibilityService() {
             }
             val root = runCatching { win.root }.getOrNull() ?: continue
             val rootPkg = root.packageName?.toString().orEmpty()
-            if (!ScanHelpers.shouldInspectWindow(winType, rootPkg, packageName)) {
+            val winTitle = runCatching { win.title?.toString().orEmpty() }.getOrDefault("")
+            if (!ScanHelpers.shouldInspectWindow(winType, rootPkg, packageName, winTitle)) {
                 safeRecycle(root)
                 continue
             }
@@ -280,7 +307,7 @@ class SmartReaderAccessibilityService : AccessibilityService() {
             roots.add(root)
         }
 
-        // Yedek: windows boşsa rootInActiveWindow kullan (kendi paketimiz ve IME hariç)
+        // Yedek: windows boşsa rootInActiveWindow kullan (overlay ve IME hariç, kendi MainActivity dâhil)
         if (roots.isEmpty()) {
             val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
             if (activeRoot != null) {
@@ -360,14 +387,15 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         out: MutableList<ScanCandidate>,
         depth: Int
     ) {
-        if (node == null || depth > 40) return
+        if (node == null || depth > 45) return
 
         val rect = Rect()
         node.getBoundsInScreen(rect)
+        val statusBarH = statusBarHeightPx()
         val isWholeScreenWrapper = !rect.isEmpty && rect.width() >= screenW - 12 && rect.height() >= screenH - 12
         val containsPoint = !rect.isEmpty && rect.contains(x, y)
 
-        if (containsPoint && !isWholeScreenWrapper) {
+        if (containsPoint && !isWholeScreenWrapper && rect.bottom > statusBarH + 4) {
             val directLabel = extractCombinedLabel(node)
             if (directLabel.isNotBlank() &&
                 !NoiseFilter.isActionModeToolbarLabel(directLabel, node.viewIdResourceName, node.className?.toString())
@@ -383,7 +411,6 @@ class SmartReaderAccessibilityService : AccessibilityService() {
                     )
                 )
             } else if (node.childCount in 1..6 && rect.height() <= (screenH * 0.22f).toInt()) {
-                // Ayarlar satırı (Wi-Fi / Bluetooth / Anahtar) gibi etiketsiz ViewGroup kapsayıcısıysa yakın metinleri topla
                 val rowLabels = LinkedHashSet<String>()
                 collectRowChildLabels(node, rowLabels, 0, 3)
                 val merged = rowLabels.take(4).joinToString(". ")
@@ -404,8 +431,6 @@ class SmartReaderAccessibilityService : AccessibilityService() {
             }
         }
 
-        // RecyclerView / ScrollView / HyperOS özel görünümlerinde bounds kırpılsa veya isVisibleToUser
-        // overlay altında false dönse bile alt düğümleri kaybetmemek için çocuklara her zaman in.
         for (i in 0 until node.childCount) {
             val child = node.getChild(i)
             try {
@@ -466,7 +491,7 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         out: MutableList<ScanHelpers.IntersectedTextItem>,
         depth: Int
     ): Boolean {
-        if (node == null || depth > 40 || out.size >= 120) return false
+        if (node == null || depth > 45 || out.size >= 120) return false
 
         val rect = Rect()
         node.getBoundsInScreen(rect)
@@ -553,7 +578,47 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         val safeX = x.coerceAtLeast(1f)
         val safeY = y.coerceAtLeast(1f)
         val path = Path().apply { moveTo(safeX, safeY) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 50L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 40L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+
+        val callback = object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                mainHandler.post(onFinished)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                mainHandler.post(onFinished)
+            }
+        }
+        val dispatched = runCatching {
+            dispatchGesture(gesture, callback, mainHandler)
+        }.getOrDefault(false)
+        if (!dispatched) {
+            mainHandler.post(onFinished)
+        }
+        return dispatched
+    }
+
+    /**
+     * Parmakla Tara açıkken 2 parmakla kaydırma hareketini alttaki ana ekran / listeye iletir.
+     */
+    fun dispatchSwipe(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        durationMs: Long = 220L,
+        onFinished: () -> Unit
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            onFinished()
+            return false
+        }
+        val path = Path().apply {
+            moveTo(startX.coerceAtLeast(1f), startY.coerceAtLeast(1f))
+            lineTo(endX.coerceAtLeast(1f), endY.coerceAtLeast(1f))
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(100L, 450L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
         val callback = object : GestureResultCallback() {

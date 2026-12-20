@@ -11,12 +11,13 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import com.example.core.ScanHelpers
 
 /**
- * Videodaki TalkBack'in beğenilen ince yeşil odak kutusu —
- * ancak dokunmatiğe ve geri gitmeye ASLA engel olmayan güvenli overlay:
- * FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE | FLAG_LAYOUT_IN_SCREEN | FLAG_LAYOUT_NO_LIMITS.
- * Otomatik olarak 1.8 saniye sonra kaybolur ve servis kapatıldığında temizlenir.
+ * Güvenli yeşil odak kutusu (TYPE_ACCESSIBILITY_OVERLAY):
+ * - FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE | FLAG_LAYOUT_IN_SCREEN | FLAG_LAYOUT_NO_LIMITS.
+ * - Status bar / çentik bölgesine taşan, boş veya tüm ekran boyutundaki kutular çizilmez.
+ * - hideImmediate() ile ekran geçişlerinde veya "Kapat"ta anında temizlenir.
  */
 class FocusBoxOverlayController(private val context: Context) {
 
@@ -29,19 +30,42 @@ class FocusBoxOverlayController(private val context: Context) {
 
     private val autoHideRunnable = Runnable { hide() }
 
+    private fun statusBarHeightPx(): Int {
+        val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (resId > 0) context.resources.getDimensionPixelSize(resId) else dp(28)
+    }
+
     fun show(bounds: Rect, durationMs: Long = AUTO_HIDE_MS) {
-        if (bounds.width() <= 2 || bounds.height() <= 2) return
+        val dm = context.resources.displayMetrics
+        if (!ScanHelpers.isValidFocusBoxBounds(
+                left = bounds.left,
+                top = bounds.top,
+                right = bounds.right,
+                bottom = bounds.bottom,
+                screenWidth = dm.widthPixels,
+                screenHeight = dm.heightPixels,
+                statusBarHeightPx = statusBarHeightPx(),
+                hasLabel = true
+            )
+        ) {
+            return
+        }
+        val safeCopy = Rect(bounds)
         mainHandler.post {
-            showInternal(bounds, durationMs)
+            showInternal(safeCopy, durationMs)
         }
     }
 
     private fun showInternal(bounds: Rect, durationMs: Long) {
+        val dm = context.resources.displayMetrics
+        val minTop = statusBarHeightPx()
         val pad = dp(3)
         val left = (bounds.left - pad).coerceAtLeast(0)
-        val top = (bounds.top - pad).coerceAtLeast(0)
-        val width = (bounds.width() + pad * 2).coerceAtLeast(dp(12))
-        val height = (bounds.height() + pad * 2).coerceAtLeast(dp(12))
+        val top = (bounds.top - pad).coerceAtLeast(minTop)
+        val maxW = (dm.widthPixels - left).coerceAtLeast(dp(12))
+        val maxH = (dm.heightPixels - top).coerceAtLeast(dp(12))
+        val width = (bounds.width() + pad * 2).coerceIn(dp(12), maxW)
+        val height = (bounds.height() + pad * 2).coerceIn(dp(12), maxH)
 
         if (frameView == null) {
             frameView = View(context).apply {
@@ -60,7 +84,6 @@ class FocusBoxOverlayController(private val context: Context) {
             width,
             height,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            // Dokunmatiğe, kaydırmaya ve geri (<) tuşuna ASLA engel olmaz:
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -68,6 +91,7 @@ class FocusBoxOverlayController(private val context: Context) {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            title = "DokunOku Overlay FocusBox"
         }
 
         params.x = left
@@ -81,11 +105,10 @@ class FocusBoxOverlayController(private val context: Context) {
         view.visibility = View.VISIBLE
 
         if (!isAdded) {
-            val added = runCatching {
+            isAdded = runCatching {
                 windowManager.addView(view, params)
                 true
             }.getOrDefault(false)
-            isAdded = added
         } else {
             runCatching {
                 windowManager.updateViewLayout(view, params)
@@ -103,10 +126,22 @@ class FocusBoxOverlayController(private val context: Context) {
             mainHandler.removeCallbacks(autoHideRunnable)
             val view = frameView ?: return@post
             if (isAdded) {
-                view.animate().alpha(0f).setDuration(140L).withEndAction {
+                view.animate().alpha(0f).setDuration(120L).withEndAction {
                     runCatching { windowManager.removeView(view) }
                     isAdded = false
                 }.start()
+            }
+        }
+    }
+
+    fun hideImmediate() {
+        mainHandler.removeCallbacks(autoHideRunnable)
+        mainHandler.post {
+            val view = frameView ?: return@post
+            view.animate().cancel()
+            if (isAdded) {
+                runCatching { windowManager.removeViewImmediate(view) }
+                isAdded = false
             }
         }
     }
@@ -127,6 +162,6 @@ class FocusBoxOverlayController(private val context: Context) {
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), context.resources.displayMetrics).toInt()
 
     companion object {
-        const val AUTO_HIDE_MS = 1800L
+        const val AUTO_HIDE_MS = 2000L
     }
 }

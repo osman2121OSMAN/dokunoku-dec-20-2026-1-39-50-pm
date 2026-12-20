@@ -154,5 +154,8 @@ data class ReaderSettings(
     val autoDetectLanguage: Boolean = false,
     val hapticsEnabled: Boolean = true,
     val floatingBubbleEnabled: Boolean = true,
+    val bubblePosX: Int = -1,
+    val bubblePosY: Int = -1,
+    val stopSpeechOnHomeReturn: Boolean = true,
     val darkThemeEnabled: Boolean = true
 )

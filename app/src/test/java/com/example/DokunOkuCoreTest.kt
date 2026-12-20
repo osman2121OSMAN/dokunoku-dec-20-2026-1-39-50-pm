@@ -160,30 +160,54 @@ class DokunOkuCoreTest {
                 viewId = "android:id/floating_toolbar_menu_item"
             )
         )
+        assertTrue(NoiseFilter.isNoisyWindowTransition("com.miui.home", "App finder", ownPkg))
+        assertTrue(NoiseFilter.isNoisyWindowTransition("com.android.launcher", "Uygulama bulucu", ownPkg))
         assertFalse(NoiseFilter.isActionModeToolbarLabel("Ayarlar"))
     }
 
     @Test
-    fun scanHelpers_windowFilteringSkipsOwnOverlayImeAndNonAppWindows() {
+    fun scanHelpers_windowFilteringAllowsOwnMainActivityButSkipsOwnOverlays() {
         val ownPkg = "com.aistudio.dokunoku.pfrxkt"
 
         assertFalse(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_ACCESSIBILITY_OVERLAY, "com.android.settings", ownPkg))
         assertFalse(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_INPUT_METHOD, "com.google.android.inputmethod.latin", ownPkg))
         assertFalse(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_SYSTEM, "com.android.systemui", ownPkg))
-        assertFalse(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_APPLICATION, ownPkg, ownPkg))
         assertFalse(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_APPLICATION, "com.google.android.inputmethod.latin", ownPkg))
 
+        // DokunOku overlay titles must be skipped
+        assertFalse(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_APPLICATION, ownPkg, ownPkg, "DokunOku Overlay Tara Açık"))
+        assertFalse(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_APPLICATION, ownPkg, ownPkg, "Tara Açık"))
+
+        // DokunOku MainActivity (TYPE_APPLICATION) MUST be scannable!
+        assertTrue(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_APPLICATION, ownPkg, ownPkg, "DokunOku"))
         assertTrue(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_APPLICATION, "com.android.settings", ownPkg))
         assertTrue(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_APPLICATION, "com.google.android.apps.messaging", ownPkg))
     }
 
     @Test
-    fun scanHelpers_shortTapClassifierDistinguishesTapFromDragAndLongHold() {
+    fun scanHelpers_focusBoxBoundsRejectsEmptyStatusBarAndFullScreen() {
+        // Normal app row
+        assertTrue(ScanHelpers.isValidFocusBoxBounds(24, 300, 1056, 420, 1080, 2400, 110, hasLabel = true))
+        // Empty label
+        assertFalse(ScanHelpers.isValidFocusBoxBounds(24, 300, 1056, 420, 1080, 2400, 110, hasLabel = false))
+        // Inside status bar (top-right stray box)
+        assertFalse(ScanHelpers.isValidFocusBoxBounds(900, 12, 1060, 96, 1080, 2400, 110, hasLabel = true))
+        // Full-screen wrapper
+        assertFalse(ScanHelpers.isValidFocusBoxBounds(0, 0, 1080, 2400, 1080, 2400, 110, hasLabel = true))
+        // Tiny/empty bounds
+        assertFalse(ScanHelpers.isValidFocusBoxBounds(100, 200, 104, 204, 1080, 2400, 110, hasLabel = true))
+    }
+
+    @Test
+    fun scanHelpers_shortTapAndTwoFingerSwipeClassifiersWork() {
         assertTrue(ScanHelpers.isShortTapGesture(maxMoveDistancePx = 0f, durationMs = 80L))
         assertTrue(ScanHelpers.isShortTapGesture(maxMoveDistancePx = 17.5f, durationMs = 249L))
         assertFalse(ScanHelpers.isShortTapGesture(maxMoveDistancePx = 18f, durationMs = 100L))
         assertFalse(ScanHelpers.isShortTapGesture(maxMoveDistancePx = 4f, durationMs = 251L))
         assertFalse(ScanHelpers.isShortTapGesture(maxMoveDistancePx = 65f, durationMs = 120L))
+
+        assertTrue(ScanHelpers.isValidSwipeDistance(120f))
+        assertFalse(ScanHelpers.isValidSwipeDistance(20f))
     }
 
     @Test
@@ -195,7 +219,6 @@ class DokunOkuCoreTest {
             ScanHelpers.IntersectedTextItem("Bir sonraki mesaj özeti", 40, 300, 880, 400),
             ScanHelpers.IntersectedTextItem("Kartınızla 450 TL işlem yapıldı.", 40, 520, 900, 620)
         )
-        // Selection box touches only items between y=280 and y=600
         val matched = ScanHelpers.filterAndSortIntersecting(
             selectionLeft = 100,
             selectionTop = 280,

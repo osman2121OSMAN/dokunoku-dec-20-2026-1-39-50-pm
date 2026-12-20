@@ -66,7 +66,9 @@ object NoiseFilter {
         "gezinti çubuğu",
         "durum çubuğu",
         "popupwindow",
-        "seçim menüsü"
+        "seçim menüsü",
+        "app finder",
+        "uygulama bulucu"
     )
 
     fun isKeyboardOrImePackage(packageName: String): Boolean {

@@ -197,7 +197,7 @@ private fun DokunOkuLiteApp(vm: DokunOkuViewModel) {
                                 onStartFingerScan = vm::startFingerScanNow,
                                 onReadScreen = vm::readCurrentScreen,
                                 onStopSpeech = vm::stopAllSpeech,
-                                onRefreshPermissions = vm::refreshSystemStatus
+                                onOpenDeviceTab = { vm.selectTab(AppTab.DEVICE) }
                             )
 
                             AppTab.TTS -> TtsSettingsTab(
@@ -214,7 +214,9 @@ private fun DokunOkuLiteApp(vm: DokunOkuViewModel) {
 
                             AppTab.DEVICE -> DeviceSetupTab(
                                 settings = settings,
+                                permissions = permissions,
                                 telemetry = telemetry,
+                                onRefreshPermissions = vm::refreshSystemStatus,
                                 onUpdateSettings = vm::updateSettings
                             )
                         }

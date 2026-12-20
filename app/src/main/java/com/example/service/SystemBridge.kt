@@ -167,6 +167,30 @@ object SystemBridge {
         return svc.dispatchTapAt(x, y, onFinished)
     }
 
+    fun dispatchSwipe(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        durationMs: Long = 220L,
+        onFinished: () -> Unit
+    ): Boolean {
+        val svc = accessibilityRef ?: run {
+            onFinished()
+            return false
+        }
+        return svc.dispatchSwipe(startX, startY, endX, endY, durationMs, onFinished)
+    }
+
+    fun saveBubblePosition(x: Int, y: Int) {
+        val updated = _settings.value.copy(bubblePosX = x, bubblePosY = y)
+        _settings.value = updated
+        val store = settingsDataStore ?: return
+        scope.launch {
+            store.saveBubblePosition(x, y)
+        }
+    }
+
     fun showFocusBox(rect: Rect, durationOverrideMs: Long? = null) {
         val s = _settings.value
         if (!s.greenFocusBoxEnabled || !s.engineEnabled) return
@@ -176,6 +200,10 @@ object SystemBridge {
 
     fun hideFocusBox() {
         accessibilityRef?.hideFocusBox()
+    }
+
+    fun hideFocusBoxImmediate() {
+        accessibilityRef?.hideFocusBoxImmediate()
     }
 
     fun showLiveCaption(text: String) {

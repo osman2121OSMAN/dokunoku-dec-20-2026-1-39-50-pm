@@ -98,7 +98,6 @@ class DokunOkuViewModel(application: Application) : AndroidViewModel(application
             FloatingOverlayService.start(appContext)
         }
         SystemBridge.speakDirect("DokunOku açık", flush = true)
-        SystemBridge.showToastOnMain("DokunOku açık")
         _statusBanner.value = "DokunOku açık"
     }
 
@@ -113,15 +112,15 @@ class DokunOkuViewModel(application: Application) : AndroidViewModel(application
         updateSettings { it.copy(floatingBubbleEnabled = enabled) }
         if (enabled) {
             if (!Settings.canDrawOverlays(appContext)) {
-                _statusBanner.value = "Önce 'Diğer uygulamaların üzerinde göster' iznini verin."
+                _statusBanner.value = "Önce 'Üstte Göster' iznini verin."
                 HyperOsOptimizer.openOverlayPermissionSettings(appContext)
                 return
             }
             FloatingOverlayService.start(appContext)
-            _statusBanner.value = "Yüzen düğme başlatıldı."
+            _statusBanner.value = "Yüzen düğme açık"
         } else {
             FloatingOverlayService.stop(appContext)
-            _statusBanner.value = "Yüzen düğme kapatıldı."
+            _statusBanner.value = "Yüzen düğme kapalı"
         }
     }
 

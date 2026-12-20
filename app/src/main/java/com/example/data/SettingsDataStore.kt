@@ -19,7 +19,7 @@ private val Context.dokunOkuDataStore: DataStore<Preferences> by preferencesData
 
 /**
  * Hafif DataStore<Preferences> ayar deposu.
- * Eski sürümle aynı dosya adını kullanarak yükseltmelerde kullanıcı verilerini korur.
+ * Yüzen düğme konumunu ve v1.7.0 tercihlerini veri kaybı olmadan saklar.
  */
 class SettingsDataStore(private val context: Context) {
     private object Keys {
@@ -39,6 +39,9 @@ class SettingsDataStore(private val context: Context) {
         val LANG_TAG = stringPreferencesKey("lang_tag")
         val HAPTICS = booleanPreferencesKey("haptics")
         val FLOATING_BUBBLE = booleanPreferencesKey("floating_bubble")
+        val BUBBLE_POS_X = intPreferencesKey("bubble_pos_x")
+        val BUBBLE_POS_Y = intPreferencesKey("bubble_pos_y")
+        val STOP_SPEECH_ON_HOME = booleanPreferencesKey("stop_speech_on_home")
     }
 
     val settingsFlow: Flow<ReaderSettings> = context.dokunOkuDataStore.data.map { p ->
@@ -58,7 +61,10 @@ class SettingsDataStore(private val context: Context) {
             speechPitch = p[Keys.SPEECH_PITCH] ?: 1.0f,
             languageTag = p[Keys.LANG_TAG] ?: "tr-TR",
             hapticsEnabled = p[Keys.HAPTICS] ?: true,
-            floatingBubbleEnabled = p[Keys.FLOATING_BUBBLE] ?: true
+            floatingBubbleEnabled = p[Keys.FLOATING_BUBBLE] ?: true,
+            bubblePosX = p[Keys.BUBBLE_POS_X] ?: -1,
+            bubblePosY = p[Keys.BUBBLE_POS_Y] ?: -1,
+            stopSpeechOnHomeReturn = p[Keys.STOP_SPEECH_ON_HOME] ?: true
         )
     }
 
@@ -80,6 +86,16 @@ class SettingsDataStore(private val context: Context) {
             p[Keys.LANG_TAG] = settings.languageTag
             p[Keys.HAPTICS] = settings.hapticsEnabled
             p[Keys.FLOATING_BUBBLE] = settings.floatingBubbleEnabled
+            p[Keys.BUBBLE_POS_X] = settings.bubblePosX
+            p[Keys.BUBBLE_POS_Y] = settings.bubblePosY
+            p[Keys.STOP_SPEECH_ON_HOME] = settings.stopSpeechOnHomeReturn
+        }
+    }
+
+    suspend fun saveBubblePosition(x: Int, y: Int) {
+        context.dokunOkuDataStore.edit { p ->
+            p[Keys.BUBBLE_POS_X] = x
+            p[Keys.BUBBLE_POS_Y] = y
         }
     }
 }
