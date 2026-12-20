@@ -1,0 +1,170 @@
+name: ForgeAPK Cloud Android Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Output package type (debug_apk, release_apk, release_aab, release_both)'
+        required: true
+        default: 'release_apk'
+      signing_mode:
+        description: 'Signing mode (debug, test_keystore, custom_keystore)'
+        required: true
+        default: 'custom_keystore'
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Android Project
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare Signing Keystore
+        id: signing
+        shell: bash
+        env:
+          SIGNING_MODE: ${{ inputs.signing_mode || 'custom_keystore' }}
+          BUILD_TYPE: ${{ inputs.build_type || 'release_apk' }}
+          KS_B64: ${{ secrets.FORGEAPK_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
+          KS_STORE_PASS: ${{ secrets.FORGEAPK_STORE_PASSWORD || secrets.STORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.FORGEAPK_KEY_ALIAS || secrets.KEY_ALIAS }}
+          KS_KEY_PASS: ${{ secrets.FORGEAPK_KEY_PASSWORD || secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          # Always ensure a valid debug keystore exists even if debug.keystore is gitignored
+          if [ ! -f "./debug.keystore" ] && [ -f "./debug.keystore.base64" ]; then
+            tr -d '\r\n ' < ./debug.keystore.base64 | base64 --decode > ./debug.keystore
+            echo "Decoded repository debug.keystore from debug.keystore.base64."
+          fi
+          if [ ! -f "./debug.keystore" ]; then
+            DEBUG_KS="$RUNNER_TEMP/forgeapk_debug.keystore"
+            keytool -genkeypair -noprompt \
+              -keystore "$DEBUG_KS" \
+              -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug, O=Android, C=US" >/dev/null 2>&1
+          else
+            DEBUG_KS="$(pwd)/debug.keystore"
+          fi
+          echo "FORGEAPK_DEBUG_KEYSTORE_PATH=$DEBUG_KS" >> "$GITHUB_ENV"
+
+          if [ "$BUILD_TYPE" = "debug_apk" ]; then
+            echo "Using Android debug signing for Debug APK."
+            echo "USE_INIT_SIGNING=true" >> "$GITHUB_ENV"
+          elif [ "$SIGNING_MODE" = "debug" ]; then
+            echo "FORGEAPK_KEYSTORE_PATH=$DEBUG_KS" >> "$GITHUB_ENV"
+            echo "FORGEAPK_STORE_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "FORGEAPK_KEY_ALIAS=androiddebugkey" >> "$GITHUB_ENV"
+            echo "FORGEAPK_KEY_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PATH=$DEBUG_KS" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=androiddebugkey" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "USE_INIT_SIGNING=true" >> "$GITHUB_ENV"
+            echo "Configured debug keystore for release package signing."
+          elif [ "$SIGNING_MODE" = "custom_keystore" ] && [ -n "$KS_B64" ]; then
+            KS_FILE="$RUNNER_TEMP/forgeapk_release.keystore"
+            printf '%s' "$KS_B64" | tr -d '\r\n ' | base64 --decode > "$KS_FILE"
+            if [ ! -s "$KS_FILE" ]; then
+              echo "::error::Decoded custom keystore file is empty."
+              exit 1
+            fi
+            RESOLVED_ALIAS="$KS_ALIAS"
+            if [ -z "$RESOLVED_ALIAS" ]; then
+              RESOLVED_ALIAS=$(keytool -list -keystore "$KS_FILE" -storepass "$KS_STORE_PASS" 2>/dev/null | grep -i "PrivateKeyEntry" | head -n 1 | cut -d',' -f1 | tr -d '[:space:]' || true)
+              RESOLVED_ALIAS="${RESOLVED_ALIAS:-upload}"
+            fi
+            EFFECTIVE_KEY_PASS="${KS_KEY_PASS:-$KS_STORE_PASS}"
+            # Validate custom keystore opens cleanly before running Gradle (never prints passwords)
+            keytool -list -keystore "$KS_FILE" -storepass "$KS_STORE_PASS" -alias "$RESOLVED_ALIAS" >/dev/null
+            echo "FORGEAPK_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "FORGEAPK_STORE_PASSWORD=$KS_STORE_PASS" >> "$GITHUB_ENV"
+            echo "FORGEAPK_KEY_ALIAS=$RESOLVED_ALIAS" >> "$GITHUB_ENV"
+            echo "FORGEAPK_KEY_PASSWORD=$EFFECTIVE_KEY_PASS" >> "$GITHUB_ENV"
+            # Also export standard Gradle signing env vars for build.gradle.kts compatibility
+            echo "KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$KS_STORE_PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$RESOLVED_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$EFFECTIVE_KEY_PASS" >> "$GITHUB_ENV"
+            echo "USE_INIT_SIGNING=true" >> "$GITHUB_ENV"
+            echo "Loaded & verified encrypted custom release keystore (alias: $RESOLVED_ALIAS)."
+          else
+            KS_FILE="$RUNNER_TEMP/forgeapk_test.jks"
+            keytool -genkeypair -noprompt \
+              -keystore "$KS_FILE" \
+              -storepass forgeapk_test_pass \
+              -keypass forgeapk_test_pass \
+              -alias upload \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=ForgeAPK Test, OU=Cloud, O=ForgeAPK, L=City, ST=State, C=US" >/dev/null 2>&1
+            echo "FORGEAPK_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "FORGEAPK_STORE_PASSWORD=forgeapk_test_pass" >> "$GITHUB_ENV"
+            echo "FORGEAPK_KEY_ALIAS=upload" >> "$GITHUB_ENV"
+            echo "FORGEAPK_KEY_PASSWORD=forgeapk_test_pass" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=forgeapk_test_pass" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=upload" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=forgeapk_test_pass" >> "$GITHUB_ENV"
+            echo "USE_INIT_SIGNING=true" >> "$GITHUB_ENV"
+            echo "Generated temporary release test keystore (no custom keystore secret configured)."
+          fi
+
+      - name: Build Android Package(s)
+        shell: bash
+        env:
+          BUILD_TYPE: ${{ inputs.build_type || 'release_apk' }}
+        run: |
+          set -euo pipefail
+          GRADLE_CMD="gradle"
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            GRADLE_CMD="./gradlew"
+          fi
+
+          INIT_ARGS=""
+          if [ "$USE_INIT_SIGNING" = "true" ] && [ -f "./forgeapk-signing-init.gradle" ]; then
+            INIT_ARGS="-I forgeapk-signing-init.gradle"
+          fi
+
+          case "$BUILD_TYPE" in
+            debug_apk)
+              $GRADLE_CMD $INIT_ARGS assembleDebug --no-daemon --stacktrace
+              ;;
+            release_apk)
+              $GRADLE_CMD $INIT_ARGS assembleRelease --no-daemon --stacktrace
+              ;;
+            release_aab)
+              $GRADLE_CMD $INIT_ARGS bundleRelease --no-daemon --stacktrace
+              ;;
+            release_both)
+              $GRADLE_CMD $INIT_ARGS assembleRelease bundleRelease --no-daemon --stacktrace
+              ;;
+            *)
+              $GRADLE_CMD $INIT_ARGS assembleRelease --no-daemon --stacktrace
+              ;;
+          esac
+
+      - name: Collect APK & AAB Outputs
+        shell: bash
+        run: |
+          mkdir -p forgeapk_outputs
+          find . -path "*/build/outputs/*" \( -name "*.apk" -o -name "*.aab" \) ! -name "*androidTest*" -exec cp -v {} forgeapk_outputs/ \;
+          ls -lh forgeapk_outputs/
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: forgeapk-android-outputs
+          path: forgeapk_outputs/
+          if-no-files-found: error
+          retention-days: 7

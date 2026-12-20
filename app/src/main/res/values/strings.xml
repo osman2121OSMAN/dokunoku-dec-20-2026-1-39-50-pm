@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">DokunOku</string>
+    <string name="accessibility_service_description">DokunOku Lite tek dokunuşlu okuma servisi. Çift tıklama / dokunma keşfi kapalıdır; yalnızca gerçek dokunuşlarınızda yeşil odak kutusu gösterir, kısa tık sesi verir ve ekranın altında canlı alt yazı ile öğeyi okur.</string>
+    <string name="overlay_channel_name">DokunOku Yüzen Düğme</string>
+    <string name="overlay_notif_title">DokunOku Yüzen Düğme Aktif</string>
+    <string name="overlay_notif_text">Tüm uygulamalar üzerinde Seç ve Dinle kısayolu hazır.</string>
+    <string name="status_dokunoku_on">DokunOku açık</string>
+    <string name="status_dokunoku_off">DokunOku kapalı</string>
+    <string name="dialog_disable_title">DokunOku kapatılsın mı?</string>
+    <string name="dialog_disable_body">Sesli okuma, yeşil odak kutusu, canlı alt yazı çubuğu ve yüzen düğme durdurulacaktır.</string>
+    <string name="dialog_keep_on">Açık bırak</string>
+    <string name="dialog_turn_off">Kapat</string>
+</resources>

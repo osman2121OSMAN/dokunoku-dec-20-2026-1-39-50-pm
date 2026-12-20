@@ -1,0 +1,139 @@
+gradle.projectsLoaded {
+    rootProject.allprojects { proj ->
+        proj.plugins.withId("com.android.application") {
+            def readEnv = { String name ->
+                def value = proj.providers.environmentVariable(name).orNull
+                return (value != null && !value.trim().isEmpty()) ? value.trim() : null
+            }
+
+            def generateFallbackKeystore = { File targetFile, String storePass, String aliasName, String keyPass, String dname ->
+                if (targetFile.isFile() && targetFile.length() > 0L) {
+                    return true
+                }
+                targetFile.parentFile.mkdirs()
+                def javaHome = System.getProperty("java.home")
+                def unixKeytool = new File(javaHome, "bin/keytool")
+                def winKeytool = new File(javaHome, "bin/keytool.exe")
+                def keytoolExe = unixKeytool.isFile()
+                    ? unixKeytool.absolutePath
+                    : (winKeytool.isFile() ? winKeytool.absolutePath : "keytool")
+                try {
+                    def execResult = proj.providers.exec {
+                        ignoreExitValue = true
+                        commandLine(
+                            keytoolExe, "-genkeypair", "-noprompt",
+                            "-keystore", targetFile.absolutePath,
+                            "-storetype", "PKCS12",
+                            "-storepass", storePass,
+                            "-keypass", keyPass,
+                            "-alias", aliasName,
+                            "-keyalg", "RSA",
+                            "-keysize", "2048",
+                            "-validity", "10000",
+                            "-dname", dname
+                        )
+                    }.result.get()
+                    return execResult.exitValue == 0 && targetFile.isFile() && targetFile.length() > 0L
+                } catch (Throwable ignored) {
+                    return false
+                }
+            }
+
+            def applyForgeApkSigning = { androidExt ->
+                def ksPath = readEnv("FORGEAPK_KEYSTORE_PATH") ?: readEnv("KEYSTORE_PATH")
+                def ksB64 = readEnv("FORGEAPK_KEYSTORE_BASE64") ?: readEnv("KEYSTORE_BASE64")
+                def ksStorePass = readEnv("FORGEAPK_STORE_PASSWORD") ?: readEnv("STORE_PASSWORD")
+                def ksAlias = readEnv("FORGEAPK_KEY_ALIAS") ?: readEnv("KEY_ALIAS")
+                def ksKeyPass = readEnv("FORGEAPK_KEY_PASSWORD") ?: readEnv("KEY_PASSWORD")
+                def dbgPath = readEnv("FORGEAPK_DEBUG_KEYSTORE_PATH")
+
+                def existingRelease = androidExt.signingConfigs.findByName("release")
+                def releaseType = androidExt.buildTypes.findByName("release")
+                def buildTmpDir = new File(proj.layout.buildDirectory.asFile.get(), "tmp")
+
+                if (ksPath != null && new File(ksPath).isFile() && ksStorePass != null) {
+                    def resolvedAlias = ksAlias ?: existingRelease?.keyAlias ?: "upload"
+                    def resolvedKeyPass = (ksKeyPass != null && !ksKeyPass.isEmpty()) ? ksKeyPass : ksStorePass
+                    def sc = androidExt.signingConfigs.maybeCreate("forgeApkCloudRelease")
+                    sc.storeFile = new File(ksPath)
+                    sc.storePassword = ksStorePass
+                    sc.keyAlias = resolvedAlias
+                    sc.keyPassword = resolvedKeyPass
+
+                    if (existingRelease != null) {
+                        existingRelease.storeFile = new File(ksPath)
+                        existingRelease.storePassword = ksStorePass
+                        existingRelease.keyAlias = resolvedAlias
+                        existingRelease.keyPassword = resolvedKeyPass
+                    }
+                    if (releaseType != null) {
+                        releaseType.signingConfig = sc
+                    }
+                    println("[ForgeAPK Cloud Signing] Configured release signingConfig with alias '" + resolvedAlias + "' from " + ksPath)
+                } else if (ksB64 != null && ksStorePass != null) {
+                    def decodedFile = new File(buildTmpDir, "forgeapk_env_release.keystore")
+                    decodedFile.parentFile.mkdirs()
+                    decodedFile.bytes = java.util.Base64.decoder.decode(ksB64.replaceAll("\\s+", ""))
+                    def resolvedAlias = ksAlias ?: existingRelease?.keyAlias ?: "upload"
+                    def resolvedKeyPass = (ksKeyPass != null && !ksKeyPass.isEmpty()) ? ksKeyPass : ksStorePass
+                    def sc = androidExt.signingConfigs.maybeCreate("forgeApkCloudRelease")
+                    sc.storeFile = decodedFile
+                    sc.storePassword = ksStorePass
+                    sc.keyAlias = resolvedAlias
+                    sc.keyPassword = resolvedKeyPass
+                    if (existingRelease != null) {
+                        existingRelease.storeFile = decodedFile
+                        existingRelease.storePassword = ksStorePass
+                        existingRelease.keyAlias = resolvedAlias
+                        existingRelease.keyPassword = resolvedKeyPass
+                    }
+                    if (releaseType != null) {
+                        releaseType.signingConfig = sc
+                    }
+                    println("[ForgeAPK Cloud Signing] Configured release signingConfig from Base64 env (alias='" + resolvedAlias + "').")
+                } else if (existingRelease != null && (existingRelease.storeFile == null || !existingRelease.storeFile.isFile())) {
+                    def fallbackFile = new File(buildTmpDir, "forgeapk_fallback_release.jks")
+                    if (generateFallbackKeystore(
+                        fallbackFile,
+                        "forgeapk_ci_pass",
+                        "upload",
+                        "forgeapk_ci_pass",
+                        "CN=ForgeAPK Fallback, OU=CI, O=ForgeAPK, L=City, ST=State, C=US"
+                    )) {
+                        existingRelease.storeFile = fallbackFile
+                        existingRelease.storePassword = "forgeapk_ci_pass"
+                        existingRelease.keyAlias = "upload"
+                        existingRelease.keyPassword = "forgeapk_ci_pass"
+                        println("[ForgeAPK Cloud Signing] Missing release keystore replaced with fallback keystore in build/tmp/.")
+                    }
+                }
+
+                if (dbgPath != null && new File(dbgPath).isFile()) {
+                    ["debug", "debugConfig"].each { cfgName ->
+                        def existingDbg = androidExt.signingConfigs.findByName(cfgName)
+                        if (existingDbg != null && (existingDbg.storeFile == null || !existingDbg.storeFile.isFile())) {
+                            existingDbg.storeFile = new File(dbgPath)
+                            existingDbg.storePassword = "android"
+                            existingDbg.keyAlias = "androiddebugkey"
+                            existingDbg.keyPassword = "android"
+                        }
+                    }
+                }
+            }
+
+            def androidComponents = proj.extensions.findByName("androidComponents")
+            if (androidComponents != null && androidComponents.metaClass.respondsTo(androidComponents, "finalizeDsl")) {
+                androidComponents.finalizeDsl { androidExt ->
+                    applyForgeApkSigning(androidExt)
+                }
+            } else {
+                proj.afterEvaluate {
+                    def androidExt = proj.extensions.findByName("android")
+                    if (androidExt != null) {
+                        applyForgeApkSigning(androidExt)
+                    }
+                }
+            }
+        }
+    }
+}

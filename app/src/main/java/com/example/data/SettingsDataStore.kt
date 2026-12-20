@@ -1,0 +1,80 @@
+package com.example.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.ReaderSettings
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dokunOkuDataStore: DataStore<Preferences> by preferencesDataStore(name = "dokunoku_settings")
+
+/**
+ * Hafif DataStore<Preferences> ayar deposu.
+ * Sadece çekirdek DokunOku Lite ayarlarını saklar; eski sürümle aynı dosya adını kullanarak veri kaybını önler.
+ */
+class SettingsDataStore(private val context: Context) {
+    private object Keys {
+        val ENGINE_ENABLED = booleanPreferencesKey("engine_enabled")
+        val ANNOUNCE_SCROLL = booleanPreferencesKey("announce_scroll_lite")
+        val ANNOUNCE_TRANSITIONS = booleanPreferencesKey("announce_transitions")
+        val ANNOUNCE_INDEX = booleanPreferencesKey("announce_index")
+        val DEBOUNCE_MS = intPreferencesKey("debounce_ms")
+        val GREEN_FOCUS_BOX = booleanPreferencesKey("green_focus_box")
+        val CLICK_SOUND = booleanPreferencesKey("click_sound")
+        val LIVE_CAPTION = booleanPreferencesKey("live_caption_enabled")
+        val TTS_ENGINE = stringPreferencesKey("tts_engine")
+        val TTS_VOICE = stringPreferencesKey("tts_voice")
+        val SPEECH_RATE = floatPreferencesKey("speech_rate")
+        val SPEECH_PITCH = floatPreferencesKey("speech_pitch")
+        val LANG_TAG = stringPreferencesKey("lang_tag")
+        val HAPTICS = booleanPreferencesKey("haptics")
+        val FLOATING_BUBBLE = booleanPreferencesKey("floating_bubble")
+    }
+
+    val settingsFlow: Flow<ReaderSettings> = context.dokunOkuDataStore.data.map { p ->
+        ReaderSettings(
+            engineEnabled = p[Keys.ENGINE_ENABLED] ?: true,
+            announceScrollPosition = p[Keys.ANNOUNCE_SCROLL] ?: false,
+            announceWindowTransitions = p[Keys.ANNOUNCE_TRANSITIONS] ?: true,
+            announceCollectionIndex = p[Keys.ANNOUNCE_INDEX] ?: true,
+            debounceWindowMs = p[Keys.DEBOUNCE_MS] ?: 500,
+            greenFocusBoxEnabled = p[Keys.GREEN_FOCUS_BOX] ?: true,
+            clickSoundEnabled = p[Keys.CLICK_SOUND] ?: true,
+            liveCaptionEnabled = p[Keys.LIVE_CAPTION] ?: true,
+            selectedTtsEngine = p[Keys.TTS_ENGINE] ?: "",
+            selectedVoiceName = p[Keys.TTS_VOICE] ?: "",
+            speechRate = p[Keys.SPEECH_RATE] ?: 1.05f,
+            speechPitch = p[Keys.SPEECH_PITCH] ?: 1.0f,
+            languageTag = p[Keys.LANG_TAG] ?: "tr-TR",
+            hapticsEnabled = p[Keys.HAPTICS] ?: true,
+            floatingBubbleEnabled = p[Keys.FLOATING_BUBBLE] ?: true
+        )
+    }
+
+    suspend fun save(settings: ReaderSettings) {
+        context.dokunOkuDataStore.edit { p ->
+            p[Keys.ENGINE_ENABLED] = settings.engineEnabled
+            p[Keys.ANNOUNCE_SCROLL] = settings.announceScrollPosition
+            p[Keys.ANNOUNCE_TRANSITIONS] = settings.announceWindowTransitions
+            p[Keys.ANNOUNCE_INDEX] = settings.announceCollectionIndex
+            p[Keys.DEBOUNCE_MS] = settings.debounceWindowMs
+            p[Keys.GREEN_FOCUS_BOX] = settings.greenFocusBoxEnabled
+            p[Keys.CLICK_SOUND] = settings.clickSoundEnabled
+            p[Keys.LIVE_CAPTION] = settings.liveCaptionEnabled
+            p[Keys.TTS_ENGINE] = settings.selectedTtsEngine
+            p[Keys.TTS_VOICE] = settings.selectedVoiceName
+            p[Keys.SPEECH_RATE] = settings.speechRate
+            p[Keys.SPEECH_PITCH] = settings.speechPitch
+            p[Keys.LANG_TAG] = settings.languageTag
+            p[Keys.HAPTICS] = settings.hapticsEnabled
+            p[Keys.FLOATING_BUBBLE] = settings.floatingBubbleEnabled
+        }
+    }
+}
