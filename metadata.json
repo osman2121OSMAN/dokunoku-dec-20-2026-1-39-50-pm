@@ -1,6 +1,6 @@
 {
-  "name": "DokunOku",
-  "description": "Hafif, çevrimdışı, tek dokunuşlu erişilebilirlik ve sesli okuma yardımcı uygulaması.",
+  "name": "Master Sandbox",
+  "description": "Android 14-16 ARM64 (NDK/CMake) Kotlin, Jetpack Compose, Material 3, Room, and C++/JNI sandbox architecture.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

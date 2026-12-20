@@ -1,21 +1,33 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Keep JNI bridge classes and native methods for com.master.sandbox
+-keep class com.master.sandbox.core.jni.NativeSandboxBridge {
+    native <methods>;
+    public *;
+}
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Keep Room generated database classes
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep @androidx.room.Entity class * { *; }
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
-
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep isolated stub process pool components (:p1..:p8)
+-keep class com.master.sandbox.core.stub.** { *; }
+-keep class com.master.sandbox.core.runtime.** { *; }
+-keep class com.master.sandbox.core.hook.** { *; }
+-keep class com.master.sandbox.core.ipc.** { *; }
+-keep class com.master.sandbox.core.io.** {
+    native <methods>;
+    public *;
+}
+-keep class com.master.sandbox.core.storage.** { *; }
+-keep class com.master.sandbox.core.process.** { *; }
+-keep class com.master.sandbox.core.lifecycle.** { *; }
+-keep class com.master.sandbox.core.crash.** { *; }
+-keep class com.master.sandbox.core.net.** {
+    native <methods>;
+    public *;
+}
+-keep class com.master.sandbox.core.gms.** { *; }
+-keep class com.master.sandbox.core.performance.** { *; }
+-keep class com.master.sandbox.core.display.** { *; }
+-keep class com.master.sandbox.core.backup.** { *; }
+-keep class com.master.sandbox.core.security.** { *; }
+-keep class com.master.sandbox.core.compat.** { *; }

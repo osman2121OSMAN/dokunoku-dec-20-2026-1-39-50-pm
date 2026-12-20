@@ -1,0 +1,100 @@
+# Master Sandbox Local Ad & Telemetry Domain Blocklist
+# Format: one host or parent domain per line. Lines starting with '#' are comments.
+
+# Google Ads, AdMob & DoubleClick
+doubleclick.net
+googlesyndication.com
+googleadservices.com
+adservice.google.com
+pagead2.googlesyndication.com
+tpc.googlesyndication.com
+admob.com
+ads.google.com
+
+# Google Analytics, Tag Manager & Firebase Telemetry
+google-analytics.com
+ssl.google-analytics.com
+app-measurement.com
+googletagmanager.com
+firebaselogging.googleapis.com
+firebase-settings.crashlytics.com
+crashlyticsreports-pa.googleapis.com
+
+# Unity Ads & Unity Analytics
+unityads.unity3d.com
+config.unityads.unity3d.com
+adserver.unityads.unity3d.com
+auction.unityads.unity3d.com
+analytics.cloud.unity3d.com
+cdp.cloud.unity3d.com
+
+# AppLovin
+applovin.com
+applvn.com
+d.applovin.com
+ms.applovin.com
+rt.applovin.com
+
+# IronSource & Supersonic
+ironsrc.com
+is.com
+supersonicads.com
+outcome-ssp.supersonicads.com
+
+# Vungle / Liftoff
+vungle.com
+ads.api.vungle.com
+events.api.vungle.com
+liftoff.io
+
+# Meta / Facebook Audience Network & Pixel
+ads.facebook.com
+an.facebook.com
+pixel.facebook.com
+connect.facebook.net
+
+# Attribution & Mobile Measurement Partners (MMP)
+appsflyer.com
+appsflyersdk.com
+launches.appsflyer.com
+adjust.com
+adjust.io
+app.adjust.com
+branch.io
+app.link
+singular.net
+kochava.com
+
+# Crash & Behavioral Telemetry
+mixpanel.com
+api.mixpanel.com
+amplitude.com
+api2.amplitude.com
+segment.io
+api.segment.io
+flurry.com
+data.flurry.com
+bugsnag.com
+sentry.io
+
+# Other Ad Networks & Mediation SDKs
+chartboost.com
+live.chartboost.com
+tapjoy.com
+tapjoyads.com
+mopub.com
+ads.mopub.com
+pangle.io
+pangleglobal.com
+mintegral.com
+rayjump.com
+inmobi.com
+adcolony.com
+fyber.com
+smaato.net
+pubmatic.com
+rubiconproject.com
+openx.net
+criteo.com
+taboola.com
+outbrain.com

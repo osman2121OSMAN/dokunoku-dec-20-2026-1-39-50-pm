@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "DokunOku"
+rootProject.name = "Master Sandbox"
 
 include(":app")
