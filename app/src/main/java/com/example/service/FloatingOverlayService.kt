@@ -17,7 +17,9 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
@@ -31,7 +33,9 @@ import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.core.ScanHelpers
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -45,6 +49,7 @@ import kotlin.math.min
  */
 class FloatingOverlayService : Service() {
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var windowManager: WindowManager
     private var bubbleView: View? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
@@ -52,7 +57,10 @@ class FloatingOverlayService : Service() {
     private var selectionOverlayView: View? = null
     private var selectionBarView: View? = null
     private var fingerScanOverlayView: View? = null
+    private var fingerScanParams: WindowManager.LayoutParams? = null
     private var fingerScanBarView: View? = null
+    private var isDispatchingTap = false
+    private val restoreScanTouchRunnable = Runnable { restoreFingerScanTouch() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -252,29 +260,33 @@ class FloatingOverlayService : Service() {
             context = this,
             onTap = { x, y ->
                 exitSelectToSpeakMode()
-                val hit = SystemBridge.findNodeTextAtPoint(x, y)
-                if (hit != null) {
-                    SystemBridge.showFocusBox(hit.second)
-                    if (SystemBridge.settings.value.clickSoundEnabled) {
-                        SystemBridge.cuesManager?.playFocusTick()
+                mainHandler.postDelayed({
+                    val hit = SystemBridge.findNodeTextAtPoint(x, y)
+                    if (hit != null) {
+                        SystemBridge.showFocusBox(hit.second)
+                        if (SystemBridge.settings.value.clickSoundEnabled) {
+                            SystemBridge.cuesManager?.playFocusTick()
+                        }
+                        SystemBridge.showLiveCaption(hit.first)
+                        SystemBridge.ttsManager?.speak(hit.first, flush = true)
+                    } else {
+                        SystemBridge.showToastOnMain("Bu noktada okunabilir metin yok")
                     }
-                    SystemBridge.showLiveCaption(hit.first)
-                    SystemBridge.ttsManager?.speak(hit.first, flush = true)
-                } else {
-                    SystemBridge.showToastOnMain("Bu noktada okunabilir metin yok")
-                }
+                }, 80L)
             },
             onDragSelect = { rect ->
                 exitSelectToSpeakMode()
-                val items = SystemBridge.findNodeTextsInRect(rect)
-                if (items.isNotEmpty()) {
-                    SystemBridge.showFocusBox(rect)
-                    val combined = items.joinToString(". ") { it.first }
-                    SystemBridge.showLiveCaption(combined.take(160))
-                    SystemBridge.ttsManager?.speak(combined, flush = true)
-                } else {
-                    SystemBridge.showToastOnMain("Seçilen alanda metin yok")
-                }
+                mainHandler.postDelayed({
+                    val items = SystemBridge.findNodeTextsInRect(rect)
+                    if (items.isNotEmpty()) {
+                        SystemBridge.showFocusBox(rect)
+                        val combined = items.joinToString(". ") { it.first }
+                        SystemBridge.showLiveCaption(combined.take(180))
+                        SystemBridge.ttsManager?.speak(combined, flush = true)
+                    } else {
+                        SystemBridge.showToastOnMain("Seçilen alanda metin yok")
+                    }
+                }, 80L)
             }
         )
 
@@ -386,6 +398,9 @@ class FloatingOverlayService : Service() {
                 }
                 SystemBridge.showLiveCaption(hit.spokenText)
                 SystemBridge.ttsManager?.speak(hit.spokenText, flush = true)
+            },
+            onShortTap = { rawX, rawY ->
+                passThroughShortTap(rawX, rawY)
             }
         )
 
@@ -423,9 +438,9 @@ class FloatingOverlayService : Service() {
         }
 
         val hintText = TextView(this).apply {
-            text = "Tara Açık • Parmağınızı gezdirin"
+            text = "Tara Açık • Gezdir: oku • Kısa tık: aç"
             setTextColor(Color.parseColor("#A7F3D0"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(dp(4), 0, dp(10), 0)
         }
         val closeBtn = TextView(this).apply {
@@ -448,6 +463,7 @@ class FloatingOverlayService : Service() {
         bar.addView(hintText)
         bar.addView(closeBtn)
 
+        fingerScanParams = fullParams
         fingerScanOverlayView = scanOverlay
         fingerScanBarView = bar
         bubbleView?.background = buildBubbleDrawable(scanActive = true)
@@ -462,12 +478,51 @@ class FloatingOverlayService : Service() {
         SystemBridge.ttsManager?.speak(msg, flush = true)
     }
 
+    /**
+     * Parmakla Tara açıkken kısa dokunuşta katmana geçici FLAG_NOT_TOUCHABLE ekleyip
+     * alttaki simge/uygulamaya gerçek sistem dokunuşu gönderir; ardından Tara modunu açık tutar.
+     */
+    private fun passThroughShortTap(rawX: Float, rawY: Float) {
+        val overlay = fingerScanOverlayView ?: return
+        val params = fingerScanParams ?: return
+        if (isDispatchingTap) return
+        isDispatchingTap = true
+
+        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        runCatching { windowManager.updateViewLayout(overlay, params) }
+
+        mainHandler.removeCallbacks(restoreScanTouchRunnable)
+        // Emniyet zaman aşımı: HyperOS gesture callback'ini düşürürse bile dokunmayı geri al.
+        mainHandler.postDelayed(restoreScanTouchRunnable, 480L)
+
+        mainHandler.postDelayed({
+            SystemBridge.dispatchTapAtPoint(rawX, rawY) {
+                mainHandler.postDelayed(restoreScanTouchRunnable, 90L)
+            }
+        }, 35L)
+    }
+
+    private fun restoreFingerScanTouch() {
+        mainHandler.removeCallbacks(restoreScanTouchRunnable)
+        isDispatchingTap = false
+        val overlay = fingerScanOverlayView ?: return
+        val params = fingerScanParams ?: return
+        if ((params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) {
+            params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            runCatching { windowManager.updateViewLayout(overlay, params) }
+        }
+        bringBubbleToFront()
+    }
+
     private fun exitFingerScanMode() {
+        mainHandler.removeCallbacks(restoreScanTouchRunnable)
+        isDispatchingTap = false
         val wasActive = fingerScanOverlayView != null || fingerScanBarView != null
         fingerScanBarView?.let { runCatching { windowManager.removeView(it) } }
         fingerScanBarView = null
         fingerScanOverlayView?.let { runCatching { windowManager.removeView(it) } }
         fingerScanOverlayView = null
+        fingerScanParams = null
         bubbleView?.background = buildBubbleDrawable(scanActive = false)
         if (wasActive) {
             SystemBridge.hideFocusBox()
@@ -572,6 +627,7 @@ class FloatingOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         exitFingerScanMode()
         exitSelectToSpeakMode()
         removeMenuOverlay()
@@ -591,25 +647,39 @@ class FloatingOverlayService : Service() {
     private class FingerScanOverlayView(
         context: Context,
         private val moveThresholdPx: Float,
-        private val onScanHit: (ScannedNodeHit) -> Unit
+        private val onScanHit: (ScannedNodeHit) -> Unit,
+        private val onShortTap: (Float, Float) -> Unit
     ) : View(context) {
         private var lastCheckTimeMs = 0L
         private var lastX = -100f
         private var lastY = -100f
+        private var downRawX = 0f
+        private var downRawY = 0f
+        private var downTimeMs = 0L
+        private var maxMoveDistancePx = 0f
         private var lastSpokenKey: String? = null
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    val now = System.currentTimeMillis()
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    downTimeMs = now
+                    maxMoveDistancePx = 0f
                     lastX = event.rawX
                     lastY = event.rawY
-                    lastCheckTimeMs = System.currentTimeMillis()
+                    lastCheckTimeMs = now
                     probePoint(event.rawX.toInt(), event.rawY.toInt())
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val now = System.currentTimeMillis()
+                    val distFromDown = hypot(event.rawX - downRawX, event.rawY - downRawY)
+                    if (distFromDown > maxMoveDistancePx) {
+                        maxMoveDistancePx = distFromDown
+                    }
                     val movedEnough = abs(event.rawX - lastX) >= moveThresholdPx ||
                         abs(event.rawY - lastY) >= moveThresholdPx
                     if (movedEnough && (now - lastCheckTimeMs) >= 40L) {
@@ -620,7 +690,18 @@ class FloatingOverlayService : Service() {
                     }
                     return true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_UP -> {
+                    val elapsed = System.currentTimeMillis() - downTimeMs
+                    val distFromDown = hypot(event.rawX - downRawX, event.rawY - downRawY)
+                    if (distFromDown > maxMoveDistancePx) {
+                        maxMoveDistancePx = distFromDown
+                    }
+                    if (ScanHelpers.isShortTapGesture(maxMoveDistancePx, elapsed)) {
+                        onShortTap(event.rawX, event.rawY)
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
                     return true
                 }
             }

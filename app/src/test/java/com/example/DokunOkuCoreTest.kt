@@ -6,6 +6,7 @@ import com.example.core.NodeHierarchyResolver
 import com.example.core.NoiseFilter
 import com.example.core.PasswordSpeakMode
 import com.example.core.ReaderSettings
+import com.example.core.ScanHelpers
 import com.example.core.SemanticNode
 import com.example.core.SingleTapPolicy
 import com.example.core.SmartContentFilter
@@ -160,5 +161,51 @@ class DokunOkuCoreTest {
             )
         )
         assertFalse(NoiseFilter.isActionModeToolbarLabel("Ayarlar"))
+    }
+
+    @Test
+    fun scanHelpers_windowFilteringSkipsOwnOverlayImeAndNonAppWindows() {
+        val ownPkg = "com.aistudio.dokunoku.pfrxkt"
+
+        assertFalse(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_ACCESSIBILITY_OVERLAY, "com.android.settings", ownPkg))
+        assertFalse(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_INPUT_METHOD, "com.google.android.inputmethod.latin", ownPkg))
+        assertFalse(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_SYSTEM, "com.android.systemui", ownPkg))
+        assertFalse(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_APPLICATION, ownPkg, ownPkg))
+        assertFalse(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_APPLICATION, "com.google.android.inputmethod.latin", ownPkg))
+
+        assertTrue(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_APPLICATION, "com.android.settings", ownPkg))
+        assertTrue(ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_APPLICATION, "com.google.android.apps.messaging", ownPkg))
+    }
+
+    @Test
+    fun scanHelpers_shortTapClassifierDistinguishesTapFromDragAndLongHold() {
+        assertTrue(ScanHelpers.isShortTapGesture(maxMoveDistancePx = 0f, durationMs = 80L))
+        assertTrue(ScanHelpers.isShortTapGesture(maxMoveDistancePx = 17.5f, durationMs = 249L))
+        assertFalse(ScanHelpers.isShortTapGesture(maxMoveDistancePx = 18f, durationMs = 100L))
+        assertFalse(ScanHelpers.isShortTapGesture(maxMoveDistancePx = 4f, durationMs = 251L))
+        assertFalse(ScanHelpers.isShortTapGesture(maxMoveDistancePx = 65f, durationMs = 120L))
+    }
+
+    @Test
+    fun scanHelpers_rectSelectionReturnsOnlyIntersectingItemsSortedTopToBottom() {
+        val items = listOf(
+            ScanHelpers.IntersectedTextItem("Akbank Başlık", 20, 100, 400, 160),
+            ScanHelpers.IntersectedTextItem("Kartınızla 450 TL işlem yapıldı.", 40, 520, 900, 620),
+            ScanHelpers.IntersectedTextItem("14:32", 800, 630, 920, 670),
+            ScanHelpers.IntersectedTextItem("Bir sonraki mesaj özeti", 40, 300, 880, 400),
+            ScanHelpers.IntersectedTextItem("Kartınızla 450 TL işlem yapıldı.", 40, 520, 900, 620)
+        )
+        // Selection box touches only items between y=280 and y=600
+        val matched = ScanHelpers.filterAndSortIntersecting(
+            selectionLeft = 100,
+            selectionTop = 280,
+            selectionRight = 600,
+            selectionBottom = 600,
+            items = items
+        )
+        assertEquals(
+            listOf("Bir sonraki mesaj özeti", "Kartınızla 450 TL işlem yapıldı."),
+            matched.map { it.text }
+        )
     }
 }

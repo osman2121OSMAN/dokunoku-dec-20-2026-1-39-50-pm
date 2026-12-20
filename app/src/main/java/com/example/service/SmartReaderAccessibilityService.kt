@@ -2,16 +2,18 @@ package com.example.service
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.accessibility.AccessibilityWindowInfo
 import com.example.core.NoiseFilter
 import com.example.core.ReaderEvent
+import com.example.core.ScanHelpers
 import com.example.core.SemanticNode
 import com.example.core.TransitionType
 
@@ -47,7 +49,9 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         runCatching {
             val info = serviceInfo
             if (info != null) {
-                info.flags = info.flags and AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE.inv()
+                info.flags = (info.flags and AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE.inv()) or
+                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
                 serviceInfo = info
             }
         }
@@ -237,7 +241,9 @@ class SmartReaderAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Kendi overlay pencerelerimizi ve klavyeyi atlayarak ekrandaki gerçek uygulama kök düğümlerini döndürür.
+     * Kendi paketimizi, TYPE_ACCESSIBILITY_OVERLAY ve TYPE_INPUT_METHOD pencerelerini tamamen atlar.
+     * `service.windows` listesini `layer` değerine göre yukarıdan aşağıya gezerek en üstteki gerçek
+     * TYPE_APPLICATION penceresini (ve varsa üstündeki AlertDialog/popup pencerelerini) döndürür.
      */
     private fun collectCandidateRoots(
         filterRect: Rect? = null,
@@ -249,9 +255,10 @@ class SmartReaderAccessibilityService : AccessibilityService() {
             .sortedByDescending { it.layer }
 
         for (win in windowList) {
-            val type = win.type
-            if (type != AccessibilityWindowInfo.TYPE_APPLICATION &&
-                type != AccessibilityWindowInfo.TYPE_SYSTEM
+            val winType = win.type
+            if (winType == ScanHelpers.WINDOW_TYPE_ACCESSIBILITY_OVERLAY ||
+                winType == ScanHelpers.WINDOW_TYPE_INPUT_METHOD ||
+                winType != ScanHelpers.WINDOW_TYPE_APPLICATION
             ) {
                 continue
             }
@@ -265,7 +272,7 @@ class SmartReaderAccessibilityService : AccessibilityService() {
             }
             val root = runCatching { win.root }.getOrNull() ?: continue
             val rootPkg = root.packageName?.toString().orEmpty()
-            if (rootPkg == packageName || NoiseFilter.isKeyboardOrImePackage(rootPkg)) {
+            if (!ScanHelpers.shouldInspectWindow(winType, rootPkg, packageName)) {
                 safeRecycle(root)
                 continue
             }
@@ -273,11 +280,12 @@ class SmartReaderAccessibilityService : AccessibilityService() {
             roots.add(root)
         }
 
+        // Yedek: windows boşsa rootInActiveWindow kullan (kendi paketimiz ve IME hariç)
         if (roots.isEmpty()) {
             val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
             if (activeRoot != null) {
                 val rootPkg = activeRoot.packageName?.toString().orEmpty()
-                if (rootPkg != packageName && !NoiseFilter.isKeyboardOrImePackage(rootPkg)) {
+                if (ScanHelpers.shouldInspectWindow(ScanHelpers.WINDOW_TYPE_APPLICATION, rootPkg, packageName)) {
                     activeRoot.refresh()
                     roots.add(activeRoot)
                 } else {
@@ -295,6 +303,9 @@ class SmartReaderAccessibilityService : AccessibilityService() {
 
     /**
      * Parmakla Tara (Gezdirerek Oku) ve Seç-Dinle tek dokunuş için en küçük/spesifik düğümü bulur.
+     * - rawX / rawY koordinatlarıyla `getBoundsInScreen` karşılaştırması yapar.
+     * - HyperOS'ta şeffaf overlay varken alt görünümlerde erken kesilmemesi için tüm alt ağacı (depth <= 40) tarar.
+     * - Düğümün kendisi etiketsiz bir konteynerse yakın çocuk/kardeş metinleri birleştirir.
      */
     fun findNodeForScanAtPoint(x: Int, y: Int): ScannedNodeHit? {
         val roots = collectCandidateRoots(pointX = x, pointY = y)
@@ -303,15 +314,23 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         val dm = resources.displayMetrics
         val candidates = mutableListOf<ScanCandidate>()
         try {
-            for (root in roots) {
-                collectScanCandidatesAtPoint(root, x, y, dm.widthPixels, dm.heightPixels, candidates, 0)
+            // En üstteki TYPE_APPLICATION (ve varsa diyalog/popup) penceresinden başlayarak ara
+            for ((winIndex, root) in roots.withIndex()) {
+                val winCandidates = mutableListOf<ScanCandidate>()
+                collectScanCandidatesAtPoint(root, x, y, dm.widthPixels, dm.heightPixels, winCandidates, 0)
+                if (winCandidates.isNotEmpty()) {
+                    candidates.addAll(winCandidates.map { it.copy(windowOrder = winIndex) })
+                    // En üstteki uygulama/diyalog penceresinde etiketli düğüm bulunduysa alttakilere düşme
+                    break
+                }
             }
         } finally {
             roots.forEach { safeRecycle(it) }
         }
 
         val best = candidates.minWithOrNull(
-            compareBy<ScanCandidate> { it.area }
+            compareBy<ScanCandidate> { it.windowOrder }
+                .thenBy { it.area }
                 .thenByDescending { it.depth }
         ) ?: return null
 
@@ -328,7 +347,8 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         val bounds: Rect,
         val pkg: String,
         val area: Long,
-        val depth: Int
+        val depth: Int,
+        val windowOrder: Int = 0
     )
 
     private fun collectScanCandidatesAtPoint(
@@ -340,31 +360,52 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         out: MutableList<ScanCandidate>,
         depth: Int
     ) {
-        if (node == null || depth > 36) return
-        if (!node.isVisibleToUser) return
+        if (node == null || depth > 40) return
 
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        if (rect.isEmpty || !rect.contains(x, y)) return
+        val isWholeScreenWrapper = !rect.isEmpty && rect.width() >= screenW - 12 && rect.height() >= screenH - 12
+        val containsPoint = !rect.isEmpty && rect.contains(x, y)
 
-        val isWholeScreenWrapper = rect.width() >= screenW - 12 && rect.height() >= screenH - 12
-        val label = extractCombinedLabel(node)
-        if (label.isNotBlank() &&
-            !isWholeScreenWrapper &&
-            !NoiseFilter.isActionModeToolbarLabel(label, node.viewIdResourceName, node.className?.toString())
-        ) {
-            val area = rect.width().toLong().coerceAtLeast(1L) * rect.height().toLong().coerceAtLeast(1L)
-            out.add(
-                ScanCandidate(
-                    label = label,
-                    bounds = Rect(rect),
-                    pkg = node.packageName?.toString().orEmpty(),
-                    area = area,
-                    depth = depth
+        if (containsPoint && !isWholeScreenWrapper) {
+            val directLabel = extractCombinedLabel(node)
+            if (directLabel.isNotBlank() &&
+                !NoiseFilter.isActionModeToolbarLabel(directLabel, node.viewIdResourceName, node.className?.toString())
+            ) {
+                val area = rect.width().toLong().coerceAtLeast(1L) * rect.height().toLong().coerceAtLeast(1L)
+                out.add(
+                    ScanCandidate(
+                        label = directLabel,
+                        bounds = Rect(rect),
+                        pkg = node.packageName?.toString().orEmpty(),
+                        area = area,
+                        depth = depth
+                    )
                 )
-            )
+            } else if (node.childCount in 1..6 && rect.height() <= (screenH * 0.22f).toInt()) {
+                // Ayarlar satırı (Wi-Fi / Bluetooth / Anahtar) gibi etiketsiz ViewGroup kapsayıcısıysa yakın metinleri topla
+                val rowLabels = LinkedHashSet<String>()
+                collectRowChildLabels(node, rowLabels, 0, 3)
+                val merged = rowLabels.take(4).joinToString(". ")
+                if (merged.isNotBlank() &&
+                    !NoiseFilter.isActionModeToolbarLabel(merged, node.viewIdResourceName, node.className?.toString())
+                ) {
+                    val area = rect.width().toLong().coerceAtLeast(1L) * rect.height().toLong().coerceAtLeast(1L) + 1000L
+                    out.add(
+                        ScanCandidate(
+                            label = merged,
+                            bounds = Rect(rect),
+                            pkg = node.packageName?.toString().orEmpty(),
+                            area = area,
+                            depth = depth
+                        )
+                    )
+                }
+            }
         }
 
+        // RecyclerView / ScrollView / HyperOS özel görünümlerinde bounds kırpılsa veya isVisibleToUser
+        // overlay altında false dönse bile alt düğümleri kaybetmemek için çocuklara her zaman in.
         for (i in 0 until node.childCount) {
             val child = node.getChild(i)
             try {
@@ -377,7 +418,8 @@ class SmartReaderAccessibilityService : AccessibilityService() {
 
     /**
      * Seç ve Dinle yeşil dikdörtgeni için:
-     * Rect.intersects(target, rect) kullanarak kısmi seçilmiş uzun SMS balonlarını bile yakalar.
+     * Yalnızca gerçek TYPE_APPLICATION penceresinde çizilen kutuya değen (`Rect.intersects`)
+     * metinleri yukarıdan aşağıya (`rect.top`, sonra `rect.left`) sırasıyla döndürür.
      */
     fun findNodeTextsInRect(selectionRect: Rect): List<Pair<String, Rect>> {
         val normalizedTarget = Rect(
@@ -393,18 +435,27 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         if (roots.isEmpty()) return emptyList()
 
         val dm = resources.displayMetrics
-        val found = LinkedHashMap<String, Rect>()
+        val rawItems = mutableListOf<ScanHelpers.IntersectedTextItem>()
         try {
             for (root in roots) {
-                collectNodesInRect(root, normalizedTarget, dm.widthPixels, dm.heightPixels, found, 0)
+                val winItems = mutableListOf<ScanHelpers.IntersectedTextItem>()
+                collectNodesInRect(root, normalizedTarget, dm.widthPixels, dm.heightPixels, winItems, 0)
+                if (winItems.isNotEmpty()) {
+                    rawItems.addAll(winItems)
+                    break
+                }
             }
         } finally {
             roots.forEach { safeRecycle(it) }
         }
 
-        return found.entries
-            .sortedWith(compareBy({ it.value.top }, { it.value.left }))
-            .map { it.key to it.value }
+        return ScanHelpers.filterAndSortIntersecting(
+            selectionLeft = normalizedTarget.left,
+            selectionTop = normalizedTarget.top,
+            selectionRight = normalizedTarget.right,
+            selectionBottom = normalizedTarget.bottom,
+            items = rawItems
+        ).map { it.text to Rect(it.left, it.top, it.right, it.bottom) }
     }
 
     private fun collectNodesInRect(
@@ -412,15 +463,14 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         target: Rect,
         screenW: Int,
         screenH: Int,
-        out: MutableMap<String, Rect>,
+        out: MutableList<ScanHelpers.IntersectedTextItem>,
         depth: Int
     ): Boolean {
-        if (node == null || depth > 36 || out.size >= 80) return false
-        if (!node.isVisibleToUser) return false
+        if (node == null || depth > 40 || out.size >= 120) return false
 
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        if (rect.isEmpty || !Rect.intersects(target, rect)) return false
+        val intersects = !rect.isEmpty && Rect.intersects(target, rect)
 
         var childContributed = false
         for (i in 0 until node.childCount) {
@@ -434,6 +484,8 @@ class SmartReaderAccessibilityService : AccessibilityService() {
             }
         }
 
+        if (!intersects) return childContributed
+
         val isWholeScreenWrapper = rect.width() >= screenW - 12 && rect.height() >= screenH - 12
         if (isWholeScreenWrapper) return childContributed
 
@@ -441,13 +493,18 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         if (ownPrimary.isNotBlank() &&
             !NoiseFilter.isActionModeToolbarLabel(ownPrimary, node.viewIdResourceName, node.className?.toString())
         ) {
-            // Alt düğüm metin eklemediyse veya bu düğümün kendi doğrudan metni varsa (ör. uzun SMS balonu) ekle
             val hasDirectText = !node.text.isNullOrBlank()
             if (!childContributed || hasDirectText || node.childCount == 0) {
-                if (!out.containsKey(ownPrimary)) {
-                    out[ownPrimary] = Rect(rect)
-                    return true
-                }
+                out.add(
+                    ScanHelpers.IntersectedTextItem(
+                        text = ownPrimary,
+                        left = rect.left,
+                        top = rect.top,
+                        right = rect.right,
+                        bottom = rect.bottom
+                    )
+                )
+                return true
             }
         }
         return childContributed
@@ -460,6 +517,7 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         try {
             for (root in roots) {
                 collectTextsRecursive(root, lines, 0)
+                if (lines.isNotEmpty()) break
             }
         } finally {
             roots.forEach { safeRecycle(it) }
@@ -468,8 +526,7 @@ class SmartReaderAccessibilityService : AccessibilityService() {
     }
 
     private fun collectTextsRecursive(node: AccessibilityNodeInfo?, out: MutableSet<String>, depth: Int) {
-        if (node == null || depth > 32 || out.size >= 80) return
-        if (!node.isVisibleToUser) return
+        if (node == null || depth > 36 || out.size >= 80) return
         val best = extractCombinedLabel(node)
         if (best.length >= 2 && !NoiseFilter.isActionModeToolbarLabel(best, node.viewIdResourceName, node.className?.toString())) {
             out.add(best)
@@ -482,6 +539,39 @@ class SmartReaderAccessibilityService : AccessibilityService() {
                 safeRecycle(child)
             }
         }
+    }
+
+    /**
+     * Parmakla Tara modunda kısa tıklamayı alttaki uygulamaya/simgeye iletmek için
+     * tam (rawX, rawY) koordinatına gerçek sistem dokunuşu gönderir.
+     */
+    fun dispatchTapAt(x: Float, y: Float, onFinished: () -> Unit): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            onFinished()
+            return false
+        }
+        val safeX = x.coerceAtLeast(1f)
+        val safeY = y.coerceAtLeast(1f)
+        val path = Path().apply { moveTo(safeX, safeY) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 50L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+
+        val callback = object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                mainHandler.post(onFinished)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                mainHandler.post(onFinished)
+            }
+        }
+        val dispatched = runCatching {
+            dispatchGesture(gesture, callback, mainHandler)
+        }.getOrDefault(false)
+        if (!dispatched) {
+            mainHandler.post(onFinished)
+        }
+        return dispatched
     }
 
     fun performBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)

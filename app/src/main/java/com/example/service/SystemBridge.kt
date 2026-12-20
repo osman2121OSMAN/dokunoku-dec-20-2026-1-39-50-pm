@@ -159,6 +159,14 @@ object SystemBridge {
     fun performGlobalHome() = accessibilityRef?.performHome() ?: false
     fun performGlobalRecents() = accessibilityRef?.performRecents() ?: false
 
+    fun dispatchTapAtPoint(x: Float, y: Float, onFinished: () -> Unit): Boolean {
+        val svc = accessibilityRef ?: run {
+            onFinished()
+            return false
+        }
+        return svc.dispatchTapAt(x, y, onFinished)
+    }
+
     fun showFocusBox(rect: Rect, durationOverrideMs: Long? = null) {
         val s = _settings.value
         if (!s.greenFocusBoxEnabled || !s.engineEnabled) return
