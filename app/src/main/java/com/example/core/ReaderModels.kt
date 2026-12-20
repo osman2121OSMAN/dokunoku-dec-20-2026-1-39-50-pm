@@ -128,7 +128,8 @@ data class ReaderSettings(
     val optionalFocusModeEnabled: Boolean = false,
     // Videodaki istek: "14 ila 28 arası, toplam 29" varsayılan KAPALI
     val announceScrollPosition: Boolean = false,
-    val announceWindowTransitions: Boolean = true,
+    // v1.9.0: Normal kullanımda otomatik "... Açıldı" anonsları varsayılan KAPALI
+    val announceWindowTransitions: Boolean = false,
     val announceCollectionIndex: Boolean = true,
     val announceElementRole: Boolean = false,
     val announceHints: Boolean = false,
@@ -156,7 +157,10 @@ data class ReaderSettings(
     val floatingBubbleEnabled: Boolean = true,
     val bubblePosX: Int = -1,
     val bubblePosY: Int = -1,
+    val scanBarPosX: Int = -1,
+    val scanBarPosY: Int = -1,
     val stopSpeechOnHomeReturn: Boolean = true,
     val shortenUrlsInTts: Boolean = true,
+    val sentenceBySentenceLongText: Boolean = true,
     val darkThemeEnabled: Boolean = true
 )

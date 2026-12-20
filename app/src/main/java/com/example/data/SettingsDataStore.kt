@@ -25,7 +25,7 @@ class SettingsDataStore(private val context: Context) {
     private object Keys {
         val ENGINE_ENABLED = booleanPreferencesKey("engine_enabled")
         val ANNOUNCE_SCROLL = booleanPreferencesKey("announce_scroll_lite")
-        val ANNOUNCE_TRANSITIONS = booleanPreferencesKey("announce_transitions")
+        val ANNOUNCE_TRANSITIONS_V2 = booleanPreferencesKey("announce_window_transitions_v2")
         val ANNOUNCE_INDEX = booleanPreferencesKey("announce_index")
         val DEBOUNCE_MS = intPreferencesKey("debounce_ms_v2")
         val GREEN_FOCUS_BOX = booleanPreferencesKey("green_focus_box")
@@ -41,15 +41,18 @@ class SettingsDataStore(private val context: Context) {
         val FLOATING_BUBBLE = booleanPreferencesKey("floating_bubble")
         val BUBBLE_POS_X = intPreferencesKey("bubble_pos_x")
         val BUBBLE_POS_Y = intPreferencesKey("bubble_pos_y")
+        val SCAN_BAR_POS_X = intPreferencesKey("scan_bar_pos_x")
+        val SCAN_BAR_POS_Y = intPreferencesKey("scan_bar_pos_y")
         val STOP_SPEECH_ON_HOME = booleanPreferencesKey("stop_speech_on_home")
         val SHORTEN_URLS_TTS = booleanPreferencesKey("shorten_urls_in_tts")
+        val SENTENCE_BY_SENTENCE = booleanPreferencesKey("sentence_by_sentence_long_text")
     }
 
     val settingsFlow: Flow<ReaderSettings> = context.dokunOkuDataStore.data.map { p ->
         ReaderSettings(
             engineEnabled = p[Keys.ENGINE_ENABLED] ?: true,
             announceScrollPosition = p[Keys.ANNOUNCE_SCROLL] ?: false,
-            announceWindowTransitions = p[Keys.ANNOUNCE_TRANSITIONS] ?: true,
+            announceWindowTransitions = p[Keys.ANNOUNCE_TRANSITIONS_V2] ?: false,
             announceCollectionIndex = p[Keys.ANNOUNCE_INDEX] ?: true,
             debounceWindowMs = p[Keys.DEBOUNCE_MS] ?: 700,
             greenFocusBoxEnabled = p[Keys.GREEN_FOCUS_BOX] ?: true,
@@ -65,8 +68,11 @@ class SettingsDataStore(private val context: Context) {
             floatingBubbleEnabled = p[Keys.FLOATING_BUBBLE] ?: true,
             bubblePosX = p[Keys.BUBBLE_POS_X] ?: -1,
             bubblePosY = p[Keys.BUBBLE_POS_Y] ?: -1,
+            scanBarPosX = p[Keys.SCAN_BAR_POS_X] ?: -1,
+            scanBarPosY = p[Keys.SCAN_BAR_POS_Y] ?: -1,
             stopSpeechOnHomeReturn = p[Keys.STOP_SPEECH_ON_HOME] ?: true,
-            shortenUrlsInTts = p[Keys.SHORTEN_URLS_TTS] ?: true
+            shortenUrlsInTts = p[Keys.SHORTEN_URLS_TTS] ?: true,
+            sentenceBySentenceLongText = p[Keys.SENTENCE_BY_SENTENCE] ?: true
         )
     }
 
@@ -74,7 +80,7 @@ class SettingsDataStore(private val context: Context) {
         context.dokunOkuDataStore.edit { p ->
             p[Keys.ENGINE_ENABLED] = settings.engineEnabled
             p[Keys.ANNOUNCE_SCROLL] = settings.announceScrollPosition
-            p[Keys.ANNOUNCE_TRANSITIONS] = settings.announceWindowTransitions
+            p[Keys.ANNOUNCE_TRANSITIONS_V2] = settings.announceWindowTransitions
             p[Keys.ANNOUNCE_INDEX] = settings.announceCollectionIndex
             p[Keys.DEBOUNCE_MS] = settings.debounceWindowMs
             p[Keys.GREEN_FOCUS_BOX] = settings.greenFocusBoxEnabled
@@ -90,8 +96,11 @@ class SettingsDataStore(private val context: Context) {
             p[Keys.FLOATING_BUBBLE] = settings.floatingBubbleEnabled
             p[Keys.BUBBLE_POS_X] = settings.bubblePosX
             p[Keys.BUBBLE_POS_Y] = settings.bubblePosY
+            p[Keys.SCAN_BAR_POS_X] = settings.scanBarPosX
+            p[Keys.SCAN_BAR_POS_Y] = settings.scanBarPosY
             p[Keys.STOP_SPEECH_ON_HOME] = settings.stopSpeechOnHomeReturn
             p[Keys.SHORTEN_URLS_TTS] = settings.shortenUrlsInTts
+            p[Keys.SENTENCE_BY_SENTENCE] = settings.sentenceBySentenceLongText
         }
     }
 
@@ -99,6 +108,13 @@ class SettingsDataStore(private val context: Context) {
         context.dokunOkuDataStore.edit { p ->
             p[Keys.BUBBLE_POS_X] = x
             p[Keys.BUBBLE_POS_Y] = y
+        }
+    }
+
+    suspend fun saveScanBarPosition(x: Int, y: Int) {
+        context.dokunOkuDataStore.edit { p ->
+            p[Keys.SCAN_BAR_POS_X] = x
+            p[Keys.SCAN_BAR_POS_Y] = y
         }
     }
 }

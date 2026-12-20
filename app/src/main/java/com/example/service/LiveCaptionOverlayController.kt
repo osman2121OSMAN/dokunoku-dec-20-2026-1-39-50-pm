@@ -14,8 +14,8 @@ import android.view.WindowManager
 import android.widget.TextView
 
 /**
- * Ekranın altında dokunmayı ASLA engellemeden okunan metni gösteren
- * hafif canlı alt yazı / konuşma çıktısı çubuğu (TYPE_ACCESSIBILITY_OVERLAY).
+ * Ekranın altında dokunmayı ASLA engellemeden (FLAG_NOT_TOUCHABLE)
+ * yalnızca gerçek okuma sırasında görünen ve okuma bitince otomatik gizlenen canlı alt yazı çubuğu.
  */
 class LiveCaptionOverlayController(private val context: Context) {
 
@@ -28,10 +28,18 @@ class LiveCaptionOverlayController(private val context: Context) {
 
     private val autoHideRunnable = Runnable { hide() }
 
-    fun show(text: String, durationMs: Long = AUTO_HIDE_MS) {
+    fun show(text: String, durationMs: Long = MAX_FALLBACK_HIDE_MS) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         mainHandler.post { showInternal(clean, durationMs) }
+    }
+
+    fun scheduleHideAfterSpeech(delayMs: Long = AFTER_SPEECH_HIDE_DELAY_MS) {
+        mainHandler.post {
+            if (!isAdded) return@post
+            mainHandler.removeCallbacks(autoHideRunnable)
+            mainHandler.postDelayed(autoHideRunnable, delayMs.coerceIn(400L, 2500L))
+        }
     }
 
     private fun showInternal(text: String, durationMs: Long) {
@@ -62,7 +70,6 @@ class LiveCaptionOverlayController(private val context: Context) {
             maxWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            // Dokunmatiği, kaydırmayı ve alt gezinme çubuğunu ASLA engellemez:
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -70,6 +77,7 @@ class LiveCaptionOverlayController(private val context: Context) {
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             y = dp(48)
+            title = "DokunOku Overlay Caption"
         }
         layoutParams = params
 
@@ -87,7 +95,7 @@ class LiveCaptionOverlayController(private val context: Context) {
         }
 
         mainHandler.removeCallbacks(autoHideRunnable)
-        mainHandler.postDelayed(autoHideRunnable, durationMs.coerceIn(1200L, 6000L))
+        mainHandler.postDelayed(autoHideRunnable, durationMs.coerceIn(1500L, 10000L))
     }
 
     fun hide() {
@@ -95,10 +103,22 @@ class LiveCaptionOverlayController(private val context: Context) {
             mainHandler.removeCallbacks(autoHideRunnable)
             val view = captionView ?: return@post
             if (isAdded) {
-                view.animate().alpha(0f).setDuration(180L).withEndAction {
+                view.animate().alpha(0f).setDuration(150L).withEndAction {
                     runCatching { windowManager.removeView(view) }
                     isAdded = false
                 }.start()
+            }
+        }
+    }
+
+    fun hideImmediate() {
+        mainHandler.removeCallbacks(autoHideRunnable)
+        mainHandler.post {
+            val view = captionView ?: return@post
+            view.animate().cancel()
+            if (isAdded) {
+                runCatching { windowManager.removeViewImmediate(view) }
+                isAdded = false
             }
         }
     }
@@ -119,6 +139,7 @@ class LiveCaptionOverlayController(private val context: Context) {
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), context.resources.displayMetrics).toInt()
 
     companion object {
-        const val AUTO_HIDE_MS = 2800L
+        const val AFTER_SPEECH_HIDE_DELAY_MS = 900L
+        const val MAX_FALLBACK_HIDE_MS = 7500L
     }
 }

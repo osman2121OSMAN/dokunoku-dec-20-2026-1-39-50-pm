@@ -8,6 +8,7 @@ import com.example.core.PasswordSpeakMode
 import com.example.core.ReaderSettings
 import com.example.core.ScanHelpers
 import com.example.core.SemanticNode
+import com.example.core.SentenceSplitter
 import com.example.core.SingleTapPolicy
 import com.example.core.SmartContentFilter
 import com.example.core.TtsTextNormalizer
@@ -27,6 +28,8 @@ class DokunOkuCoreTest {
     fun liteDefaults_matchV150Requirements() {
         val defaults = ReaderSettings()
         assertFalse(defaults.announceScrollPosition)
+        assertFalse(defaults.announceWindowTransitions)
+        assertTrue(defaults.sentenceBySentenceLongText)
         assertTrue(defaults.liveCaptionEnabled)
         assertTrue(defaults.greenFocusBoxEnabled)
         assertTrue(defaults.clickSoundEnabled)
@@ -283,5 +286,120 @@ class DokunOkuCoreTest {
         val rawUrlSpoken = TtsTextNormalizer.normalizeForSpeech(sms, shortenUrls = false)
         assertTrue(rawUrlSpoken.startsWith("Hepsiburada kargonuz yolda."))
         assertTrue(rawUrlSpoken.contains("https://hb.biz/abc12345"))
+
+        // SHA-256 hash, truncated hash, markdown symbols, equals, and bare arrows
+        val tech = "### *SHA* `67d69d986ab9262bc627b6f3fef1a5e727916e1bddf6bea170251d7f55794f38` | versionCode=10 | 67d69d98...94f38 ▲"
+        val techSpoken = TtsTextNormalizer.normalizeForSpeech(tech)
+        assertFalse(techSpoken.contains("#"))
+        assertFalse(techSpoken.contains("*"))
+        assertFalse(techSpoken.contains("`"))
+        assertFalse(techSpoken.contains("="))
+        assertFalse(techSpoken.contains("|"))
+        assertFalse(techSpoken.contains("▲"))
+        assertTrue(techSpoken.contains("uzun kod"))
+        assertTrue(techSpoken.contains("versionCode 10"))
+    }
+
+    @Test
+    fun sentenceSplitter_splitsTurkishTextSafelyWithoutBreakingVersionsOrDates() {
+        val longMsg = "DokunOku v1.9.0 sürümü 02.05.2026 tarihinde hazırlandı ve boyutu 12,65 MB oldu. İkinci cümle burada başlıyor! Üçüncü soru nedir?\nDördüncü satır • Beşinci madde"
+        assertTrue(SentenceSplitter.isLongTextBlock(longMsg))
+        val slices = SentenceSplitter.splitSentences(longMsg)
+        assertEquals(5, slices.size)
+        assertTrue(slices[0].text.contains("v1.9.0") && slices[0].text.contains("02.05.2026") && slices[0].text.contains("12,65 MB"))
+        assertEquals("İkinci cümle burada başlıyor!", slices[1].text)
+        assertEquals("Üçüncü soru nedir?", slices[2].text)
+        assertEquals("Dördüncü satır", slices[3].text)
+        assertEquals("Beşinci madde", slices[4].text)
+
+        assertEquals(slices[0], SentenceSplitter.pickSentenceByCharIndex(slices, 12))
+        assertEquals(slices[1], SentenceSplitter.pickSentenceByCharIndex(slices, slices[1].startChar + 3))
+        assertEquals(slices[0], SentenceSplitter.pickSentenceByVerticalFraction(slices, 0.05f))
+        assertEquals(slices[4], SentenceSplitter.pickSentenceByVerticalFraction(slices, 0.95f))
+    }
+
+    @Test
+    fun noiseFilter_windowPolicyBlocksDefaultOffSamePackageCooldownAndRecorderToasts() {
+        val ownPkg = "com.aistudio.dokunoku.pfrxkt"
+
+        // Default OFF suppresses every transition
+        assertFalse(
+            NoiseFilter.shouldAnnounceWindowTransition(
+                announceEnabled = false,
+                packageName = "com.android.settings",
+                windowTitle = "Ayarlar",
+                ownPackage = ownPkg,
+                lastAnnouncedPackage = "",
+                lastAnnouncedTimeMs = 0L,
+                nowMs = 10_000L
+            )
+        )
+
+        // Screen recorder & toast messages always suppressed
+        assertTrue(NoiseFilter.isNoisyWindowTransition("com.miui.screenrecorder", "Kayıt durduruldu", ownPkg))
+        assertTrue(NoiseFilter.isNoisyWindowTransition("com.android.systemui", "Ekran görüntüsü kaydedildi", ownPkg))
+        assertFalse(
+            NoiseFilter.shouldAnnounceWindowTransition(
+                announceEnabled = true,
+                packageName = "com.miui.screenrecorder",
+                windowTitle = "Kayıt durduruldu",
+                ownPackage = ownPkg,
+                lastAnnouncedPackage = "",
+                lastAnnouncedTimeMs = 0L,
+                nowMs = 10_000L
+            )
+        )
+
+        // Enabled: first app allowed
+        assertTrue(
+            NoiseFilter.shouldAnnounceWindowTransition(
+                announceEnabled = true,
+                packageName = "com.android.settings",
+                windowTitle = "Ayarlar",
+                ownPackage = ownPkg,
+                lastAnnouncedPackage = "",
+                lastAnnouncedTimeMs = 0L,
+                nowMs = 10_000L
+            )
+        )
+
+        // Enabled: same package sub-screen/back suppressed even after 10 seconds
+        assertFalse(
+            NoiseFilter.shouldAnnounceWindowTransition(
+                announceEnabled = true,
+                packageName = "com.android.settings",
+                windowTitle = "Ekran ve parlaklık",
+                ownPackage = ownPkg,
+                lastAnnouncedPackage = "com.android.settings",
+                lastAnnouncedTimeMs = 10_000L,
+                nowMs = 25_000L
+            )
+        )
+
+        // Enabled: different package inside 5s cooldown suppressed
+        assertFalse(
+            NoiseFilter.shouldAnnounceWindowTransition(
+                announceEnabled = true,
+                packageName = "com.google.android.apps.messaging",
+                windowTitle = "Mesajlar",
+                ownPackage = ownPkg,
+                lastAnnouncedPackage = "com.android.settings",
+                lastAnnouncedTimeMs = 10_000L,
+                nowMs = 13_500L
+            )
+        )
+
+        // Enabled: different package after 5s cooldown allowed
+        assertTrue(
+            NoiseFilter.shouldAnnounceWindowTransition(
+                announceEnabled = true,
+                packageName = "com.google.android.apps.messaging",
+                windowTitle = "Mesajlar",
+                ownPackage = ownPkg,
+                lastAnnouncedPackage = "com.android.settings",
+                lastAnnouncedTimeMs = 10_000L,
+                nowMs = 15_500L
+            )
+        )
     }
 }

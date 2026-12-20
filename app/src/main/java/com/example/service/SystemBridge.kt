@@ -60,6 +60,15 @@ object SystemBridge {
     @Volatile
     private var accessibilityRef: SmartReaderAccessibilityService? = null
 
+    @Volatile
+    private var lastTapPointX: Int = -1
+
+    @Volatile
+    private var lastTapPointY: Int = -1
+
+    @Volatile
+    private var lastTapPointTimeMs: Long = 0L
+
     fun ensureInitialized(context: Context) {
         if (initialized) return
         synchronized(this) {
@@ -74,6 +83,10 @@ object SystemBridge {
             settingsDataStore = store
             ttsManager = tts
             cuesManager = cues
+
+            tts.setUtteranceCompleteListener {
+                accessibilityRef?.scheduleLiveCaptionHide(LiveCaptionOverlayController.AFTER_SPEECH_HIDE_DELAY_MS)
+            }
 
             eventProcessor = EventProcessor(
                 settingsProvider = { _settings.value },
@@ -216,11 +229,38 @@ object SystemBridge {
         }
     }
 
-    fun showFocusBox(rect: Rect, durationOverrideMs: Long? = null) {
+    fun saveScanBarPosition(x: Int, y: Int) {
+        val updated = _settings.value.copy(scanBarPosX = x, scanBarPosY = y)
+        _settings.value = updated
+        val store = settingsDataStore ?: return
+        scope.launch {
+            store.saveScanBarPosition(x, y)
+        }
+    }
+
+    fun recordLastTapPoint(x: Int, y: Int) {
+        lastTapPointX = x
+        lastTapPointY = y
+        lastTapPointTimeMs = System.currentTimeMillis()
+    }
+
+    fun consumeRecentTapPoint(maxAgeMs: Long = 700L): Pair<Int, Int>? {
+        val now = System.currentTimeMillis()
+        if (lastTapPointX < 0 || lastTapPointY < 0 || (now - lastTapPointTimeMs) > maxAgeMs) {
+            return null
+        }
+        return lastTapPointX to lastTapPointY
+    }
+
+    fun invalidateScanCache() {
+        accessibilityRef?.invalidateScanCache()
+    }
+
+    fun showFocusBox(rect: Rect, durationOverrideMs: Long? = null, generation: Long = -1L) {
         val s = _settings.value
         if (!s.greenFocusBoxEnabled || !s.engineEnabled) return
         val duration = durationOverrideMs ?: s.focusBoxDurationMs
-        accessibilityRef?.showFocusBox(rect, duration)
+        accessibilityRef?.showFocusBox(rect, duration, generation)
     }
 
     fun hideFocusBox() {
@@ -234,6 +274,10 @@ object SystemBridge {
     fun showLiveCaption(text: String) {
         if (!_settings.value.liveCaptionEnabled) return
         accessibilityRef?.showLiveCaption(text)
+    }
+
+    fun hideLiveCaption() {
+        accessibilityRef?.hideLiveCaptionImmediate()
     }
 
     fun findNodeTextAtPoint(x: Int, y: Int): Pair<String, Rect>? =

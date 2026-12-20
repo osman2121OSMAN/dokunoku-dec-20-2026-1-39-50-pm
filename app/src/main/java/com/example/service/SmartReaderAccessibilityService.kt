@@ -6,24 +6,27 @@ import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.RectF
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.core.NoiseFilter
 import com.example.core.ReaderEvent
 import com.example.core.ScanHelpers
 import com.example.core.SemanticNode
+import com.example.core.SentenceSplitter
 import com.example.core.TransitionType
 
 /**
- * DokunOku Lite v1.5.0 — Gerçek sistem geneli tek dokunuşlu AccessibilityService.
+ * DokunOku Lite v1.9.0 — Gerçek sistem geneli tek dokunuşlu AccessibilityService.
  * - FLAG_REQUEST_TOUCH_EXPLORATION_MODE kesinlikle kapalı.
- * - TYPE_VIEW_CLICKED ile source?.refresh() taze koordinata yeşil odak kutusu çizer (boş düğümlere çizmez).
- * - Multi-window tarama (`windows` + `rootInActiveWindow`) ile Select-to-Speak ve Parmakla Tara tüm uygulamalarda çalışır.
- * - Rect.intersects + text/contentDescription/stateDescription birleştirme ile Mesajlar ve kısmi SMS balonları okunur.
- * - 700 ms akıllı düğüm + metin debounce ile Bluetooth vb. anahtarlar yalnızca 1 kez okunur.
+ * - Varsayılan kapalı pencere anonsları + aynı uygulama alt ekran/Back bastırma + 5 sn cooldown.
+ * - 150 ms değişmez düğüm ağacı önbelleği (185 Hz ekranlarda gecikmesiz tarama).
+ * - Uzun metinlerde (>= 90 karakter veya >= 2 cümle) API 26+ karakter konumu + dikey oran yedekli cümle cümle okuma.
  */
 class SmartReaderAccessibilityService : AccessibilityService() {
 
@@ -31,14 +34,36 @@ class SmartReaderAccessibilityService : AccessibilityService() {
     private var focusBox: FocusBoxOverlayController? = null
     private var liveCaption: LiveCaptionOverlayController? = null
 
-    private var lastWindowPkg: String = ""
+    private var lastAnnouncedWindowPkg: String = ""
     private var lastSeenActiveAppPkg: String = ""
-    private var lastWindowTitle: String = ""
-    private var lastWindowTimeMs: Long = 0L
+    private var lastAnnouncedWindowTimeMs: Long = 0L
 
     private var lastTapRect: Rect? = null
     private var lastTapLabelKey: String = ""
     private var lastTapTimeMs: Long = 0L
+
+    private data class CachedScanNode(
+        val label: String,
+        val bounds: Rect,
+        val pkg: String,
+        val area: Long,
+        val depth: Int,
+        val windowOrder: Int
+    )
+
+    @Volatile
+    private var cachedScanNodes: List<CachedScanNode> = emptyList()
+
+    @Volatile
+    private var cacheCreatedAtMs: Long = 0L
+
+    @Volatile
+    private var cacheScreenW: Int = 0
+
+    @Volatile
+    private var cacheScreenH: Int = 0
+
+    private val cacheLock = Any()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -101,18 +126,43 @@ class SmartReaderAccessibilityService : AccessibilityService() {
 
                     val now = System.currentTimeMillis()
                     val bounds = resolveCleanTapBounds(source)
-                    val tapKey = "${pkg}|${labelCandidate.lowercase()}"
+
+                    // Uzun metin bloklarında (Gemini, uzun SMS vb.) tek/çift dokunuşta tüm balonu okumak yerine cümle seç
+                    val effectiveSemantic = if (settings.sentenceBySentenceLongText && labelCandidate.isNotBlank() &&
+                        SentenceSplitter.isLongTextBlock(labelCandidate)
+                    ) {
+                        val recentTap = SystemBridge.consumeRecentTapPoint(750L)
+                        val targetX = recentTap?.first ?: bounds?.centerX()
+                        val targetY = recentTap?.second ?: bounds?.centerY()
+                        val picked = if (source != null && bounds != null && targetX != null && targetY != null) {
+                            resolveSentenceSliceForNode(source, labelCandidate, bounds, targetX, targetY)
+                        } else {
+                            SentenceSplitter.splitSentences(labelCandidate).firstOrNull()
+                        }
+                        if (picked != null) {
+                            semantic.copy(
+                                text = picked.text,
+                                contentDescription = null,
+                                children = emptyList()
+                            )
+                        } else semantic
+                    } else {
+                        semantic
+                    }
+
+                    val effectiveLabel = effectiveSemantic.text?.takeIf { it.isNotBlank() } ?: labelCandidate
+                    val tapKey = "${pkg}|${effectiveLabel.lowercase()}"
                     val isSameTapWindow = (now - lastTapTimeMs) < settings.debounceWindowMs &&
-                        ((bounds != null && lastTapRect == bounds) ||
-                            (labelCandidate.isNotBlank() && lastTapLabelKey == tapKey))
+                        ((bounds != null && lastTapRect == bounds && lastTapLabelKey == tapKey) ||
+                            (effectiveLabel.isNotBlank() && lastTapLabelKey == tapKey))
 
                     if (isSameTapWindow) return
 
                     lastTapTimeMs = now
-                    if (labelCandidate.isNotBlank()) lastTapLabelKey = tapKey
+                    if (effectiveLabel.isNotBlank()) lastTapLabelKey = tapKey
                     if (bounds != null) lastTapRect = Rect(bounds)
 
-                    if (labelCandidate.isNotBlank() && bounds != null) {
+                    if (effectiveLabel.isNotBlank() && bounds != null) {
                         if (settings.greenFocusBoxEnabled) {
                             focusBox?.show(bounds, durationMs = settings.focusBoxDurationMs)
                         }
@@ -121,7 +171,7 @@ class SmartReaderAccessibilityService : AccessibilityService() {
                         }
                     }
 
-                    processor.dispatch(ReaderEvent.ViewClicked(semantic))
+                    processor.dispatch(ReaderEvent.ViewClicked(effectiveSemantic))
                 }
 
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
@@ -133,33 +183,39 @@ class SmartReaderAccessibilityService : AccessibilityService() {
                         !NoiseFilter.isKeyboardOrImePackage(pkg) &&
                         pkg != "com.android.systemui"
 
-                    // Ekran/uygulama değiştiğinde eski yeşil odak kutusunu anında temizle (Akbank/Hepsiburada SMS -> Ana Ekran vb.)
+                    // Pencere değiştiğinde tarama önbelleğini her zaman temizle
+                    invalidateScanCache()
+
+                    // Ekran/uygulama değiştiğinde eski yeşil odak kutusunu anında temizle
                     if (isRealWindowSwitch) {
                         lastSeenActiveAppPkg = pkg
                         focusBox?.hideImmediate()
                     }
 
-                    // Ana ekrana dönüldüğünde önceki uygulamanın yarım kalan uzun SMS okumasını sustur
+                    // Ana ekrana dönüldüğünde önceki uygulamanın yarım kalan okumasını sustur
                     val isHomePackage = pkg.contains("launcher") || pkg == "com.miui.home" || pkg == "com.mi.android.globallauncher"
                     if (isRealWindowSwitch && isHomePackage && settings.stopSpeechOnHomeReturn) {
                         SystemBridge.stopAllSpeech()
+                        liveCaption?.hideImmediate()
                     }
-
-                    if (!settings.announceWindowTransitions) return
-                    if (NoiseFilter.isNoisyWindowTransition(pkg, title, packageName)) return
 
                     val now = System.currentTimeMillis()
-                    val isRepeatWindow = (title.equals(lastWindowTitle, ignoreCase = true) || pkg == lastWindowPkg) &&
-                        (now - lastWindowTimeMs) < 2500L
-                    if (isRepeatWindow) return
-
-                    val transition = when {
-                        isHomePackage -> TransitionType.HOME
-                        else -> TransitionType.APP_OPENED
+                    if (!NoiseFilter.shouldAnnounceWindowTransition(
+                            announceEnabled = settings.announceWindowTransitions,
+                            packageName = pkg,
+                            windowTitle = title,
+                            ownPackage = packageName,
+                            lastAnnouncedPackage = lastAnnouncedWindowPkg,
+                            lastAnnouncedTimeMs = lastAnnouncedWindowTimeMs,
+                            nowMs = now
+                        )
+                    ) {
+                        return
                     }
-                    lastWindowPkg = pkg
-                    lastWindowTitle = title
-                    lastWindowTimeMs = now
+
+                    val transition = if (isHomePackage) TransitionType.HOME else TransitionType.APP_OPENED
+                    lastAnnouncedWindowPkg = pkg
+                    lastAnnouncedWindowTimeMs = now
                     processor.dispatch(ReaderEvent.WindowTransition(title, transition, pkg))
                 }
 
@@ -184,6 +240,7 @@ class SmartReaderAccessibilityService : AccessibilityService() {
                 }
 
                 AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                    invalidateScanCache()
                     if (!settings.announceScrollPosition) return
                     val total = event.itemCount
                     val from = event.fromIndex
@@ -248,8 +305,19 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         return null
     }
 
-    fun showFocusBox(rect: Rect, durationMs: Long = SystemBridge.settings.value.focusBoxDurationMs) {
-        focusBox?.show(rect, durationMs = durationMs)
+    fun invalidateScanCache() {
+        synchronized(cacheLock) {
+            cachedScanNodes = emptyList()
+            cacheCreatedAtMs = 0L
+        }
+    }
+
+    fun showFocusBox(
+        rect: Rect,
+        durationMs: Long = SystemBridge.settings.value.focusBoxDurationMs,
+        generation: Long = -1L
+    ) {
+        focusBox?.show(rect, durationMs = durationMs, generation = generation)
     }
 
     fun hideFocusBox() {
@@ -264,8 +332,16 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         liveCaption?.show(text)
     }
 
+    fun scheduleLiveCaptionHide(delayMs: Long = LiveCaptionOverlayController.AFTER_SPEECH_HIDE_DELAY_MS) {
+        liveCaption?.scheduleHideAfterSpeech(delayMs)
+    }
+
     fun hideLiveCaption() {
         liveCaption?.hide()
+    }
+
+    fun hideLiveCaptionImmediate() {
+        liveCaption?.hideImmediate()
     }
 
     /**
@@ -331,37 +407,42 @@ class SmartReaderAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Parmakla Tara (Gezdirerek Oku) ve Seç-Dinle tek dokunuş için en küçük/spesifik düğümü bulur.
-     * - rawX / rawY koordinatlarıyla `getBoundsInScreen` karşılaştırması yapar.
-     * - HyperOS'ta şeffaf overlay varken alt görünümlerde erken kesilmemesi için tüm alt ağacı (depth <= 40) tarar.
-     * - Düğümün kendisi etiketsiz bir konteynerse yakın çocuk/kardeş metinleri birleştirir.
+     * Parmakla Tara ve Seç-Dinle tek dokunuş için en küçük/spesifik düğümü bulur.
+     * - 150 ms değişmez düğüm ağacı önbelleği sayesinde 185 Hz ekranlarda Main Thread/IPC kasmaz.
+     * - Uzun metin bloklarında API 26+ EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY (yoksa dikey oran)
+     *   ile yalnızca parmağın durduğu cümle/satırı seçip döndürür.
      */
     fun findNodeForScanAtPoint(x: Int, y: Int): ScannedNodeHit? {
-        val roots = collectCandidateRoots(pointX = x, pointY = y)
-        if (roots.isEmpty()) return null
-
         val dm = resources.displayMetrics
-        val candidates = mutableListOf<ScanCandidate>()
-        try {
-            // En üstteki TYPE_APPLICATION (ve varsa diyalog/popup) penceresinden başlayarak ara
-            for ((winIndex, root) in roots.withIndex()) {
-                val winCandidates = mutableListOf<ScanCandidate>()
-                collectScanCandidatesAtPoint(root, x, y, dm.widthPixels, dm.heightPixels, winCandidates, 0)
-                if (winCandidates.isNotEmpty()) {
-                    candidates.addAll(winCandidates.map { it.copy(windowOrder = winIndex) })
-                    // En üstteki uygulama/diyalog penceresinde etiketli düğüm bulunduysa alttakilere düşme
-                    break
-                }
-            }
-        } finally {
-            roots.forEach { safeRecycle(it) }
-        }
+        val now = SystemClock.uptimeMillis()
+        val snapshot = getOrBuildScanSnapshot(dm.widthPixels, dm.heightPixels, now)
+        if (snapshot.isEmpty()) return null
 
-        val best = candidates.minWithOrNull(
-            compareBy<ScanCandidate> { it.windowOrder }
-                .thenBy { it.area }
-                .thenByDescending { it.depth }
-        ) ?: return null
+        val best = snapshot
+            .asSequence()
+            .filter { it.bounds.contains(x, y) }
+            .minWithOrNull(
+                compareBy<CachedScanNode> { it.windowOrder }
+                    .thenBy { it.area }
+                    .thenByDescending { it.depth }
+            ) ?: return null
+
+        val settings = SystemBridge.settings.value
+        if (settings.sentenceBySentenceLongText && SentenceSplitter.isLongTextBlock(best.label)) {
+            val sentenceSlice = resolveSentenceAtPointFromLiveWindow(best, x, y)
+                ?: SentenceSplitter.pickSentenceByVerticalFraction(
+                    SentenceSplitter.splitSentences(best.label),
+                    ((y - best.bounds.top).toFloat() / best.bounds.height().coerceAtLeast(1)).coerceIn(0f, 1f)
+                )
+            if (sentenceSlice != null) {
+                val key = "${best.pkg}|${best.bounds.flattenToString()}|s${sentenceSlice.index}"
+                return ScannedNodeHit(
+                    spokenText = sentenceSlice.text,
+                    bounds = best.bounds,
+                    uniqueKey = key
+                )
+            }
+        }
 
         val key = "${best.pkg}|${best.bounds.flattenToString()}|${best.label.lowercase()}"
         return ScannedNodeHit(
@@ -371,45 +452,74 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         )
     }
 
-    private data class ScanCandidate(
-        val label: String,
-        val bounds: Rect,
-        val pkg: String,
-        val area: Long,
-        val depth: Int,
-        val windowOrder: Int = 0
-    )
+    private fun getOrBuildScanSnapshot(screenW: Int, screenH: Int, nowUptimeMs: Long): List<CachedScanNode> {
+        synchronized(cacheLock) {
+            if (cachedScanNodes.isNotEmpty() &&
+                cacheScreenW == screenW &&
+                cacheScreenH == screenH &&
+                (nowUptimeMs - cacheCreatedAtMs) < SCAN_CACHE_TTL_MS
+            ) {
+                return cachedScanNodes
+            }
+        }
 
-    private fun collectScanCandidatesAtPoint(
+        val roots = collectCandidateRoots()
+        if (roots.isEmpty()) return emptyList()
+
+        val built = mutableListOf<CachedScanNode>()
+        val statusBarH = statusBarHeightPx()
+        try {
+            for ((winIndex, root) in roots.withIndex()) {
+                val winNodes = mutableListOf<CachedScanNode>()
+                collectSnapshotNodes(root, screenW, screenH, statusBarH, winIndex, winNodes, 0)
+                if (winNodes.isNotEmpty()) {
+                    built.addAll(winNodes)
+                    // En üstteki gerçek TYPE_APPLICATION penceresi yeterlidir; alttakileri tarayıp yavaşlatma
+                    break
+                }
+            }
+        } finally {
+            roots.forEach { safeRecycle(it) }
+        }
+
+        synchronized(cacheLock) {
+            cachedScanNodes = built
+            cacheCreatedAtMs = SystemClock.uptimeMillis()
+            cacheScreenW = screenW
+            cacheScreenH = screenH
+        }
+        return built
+    }
+
+    private fun collectSnapshotNodes(
         node: AccessibilityNodeInfo?,
-        x: Int,
-        y: Int,
         screenW: Int,
         screenH: Int,
-        out: MutableList<ScanCandidate>,
+        statusBarH: Int,
+        windowOrder: Int,
+        out: MutableList<CachedScanNode>,
         depth: Int
     ) {
-        if (node == null || depth > 45) return
+        if (node == null || depth > 45 || out.size >= 420) return
 
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        val statusBarH = statusBarHeightPx()
         val isWholeScreenWrapper = !rect.isEmpty && rect.width() >= screenW - 12 && rect.height() >= screenH - 12
-        val containsPoint = !rect.isEmpty && rect.contains(x, y)
 
-        if (containsPoint && !isWholeScreenWrapper && rect.bottom > statusBarH + 4) {
+        if (!rect.isEmpty && !isWholeScreenWrapper && rect.bottom > statusBarH + 4 && rect.width() > 6 && rect.height() > 6) {
             val directLabel = extractCombinedLabel(node)
             if (directLabel.isNotBlank() &&
                 !NoiseFilter.isActionModeToolbarLabel(directLabel, node.viewIdResourceName, node.className?.toString())
             ) {
                 val area = rect.width().toLong().coerceAtLeast(1L) * rect.height().toLong().coerceAtLeast(1L)
                 out.add(
-                    ScanCandidate(
+                    CachedScanNode(
                         label = directLabel,
                         bounds = Rect(rect),
                         pkg = node.packageName?.toString().orEmpty(),
                         area = area,
-                        depth = depth
+                        depth = depth,
+                        windowOrder = windowOrder
                     )
                 )
             } else if (node.childCount in 1..6 && rect.height() <= (screenH * 0.22f).toInt()) {
@@ -421,12 +531,13 @@ class SmartReaderAccessibilityService : AccessibilityService() {
                 ) {
                     val area = rect.width().toLong().coerceAtLeast(1L) * rect.height().toLong().coerceAtLeast(1L) + 1000L
                     out.add(
-                        ScanCandidate(
+                        CachedScanNode(
                             label = merged,
                             bounds = Rect(rect),
                             pkg = node.packageName?.toString().orEmpty(),
                             area = area,
-                            depth = depth
+                            depth = depth,
+                            windowOrder = windowOrder
                         )
                     )
                 }
@@ -436,11 +547,129 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         for (i in 0 until node.childCount) {
             val child = node.getChild(i)
             try {
-                collectScanCandidatesAtPoint(child, x, y, screenW, screenH, out, depth + 1)
+                collectSnapshotNodes(child, screenW, screenH, statusBarH, windowOrder, out, depth + 1)
             } finally {
                 safeRecycle(child)
             }
         }
+    }
+
+    /**
+     * Birincil: API 26+ EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY ile parmağa en yakın karakterin cümlesini bulur.
+     * Yedek: Dikey oran ((y - rect.top) / rect.height()) ile metin dilimini eşler (Gemini / WebView / Compose).
+     */
+    private fun resolveSentenceAtPointFromLiveWindow(
+        target: CachedScanNode,
+        x: Int,
+        y: Int
+    ): SentenceSplitter.SentenceSlice? {
+        val roots = collectCandidateRoots(pointX = x, pointY = y)
+        try {
+            for (root in roots) {
+                val liveNode = findNodeMatchingBounds(root, target.bounds, 0)
+                if (liveNode != null) {
+                    try {
+                        val slice = resolveSentenceSliceForNode(liveNode, target.label, target.bounds, x, y)
+                        if (slice != null) return slice
+                    } finally {
+                        safeRecycle(liveNode)
+                    }
+                }
+            }
+        } finally {
+            roots.forEach { safeRecycle(it) }
+        }
+        return null
+    }
+
+    private fun findNodeMatchingBounds(
+        node: AccessibilityNodeInfo?,
+        targetBounds: Rect,
+        depth: Int
+    ): AccessibilityNodeInfo? {
+        if (node == null || depth > 45) return null
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (rect == targetBounds && extractCombinedLabel(node).isNotBlank()) {
+            return node
+        }
+        if (!rect.isEmpty && !Rect.intersects(rect, targetBounds)) return null
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val match = findNodeMatchingBounds(child, targetBounds, depth + 1)
+            if (match != null) {
+                if (match !== child) safeRecycle(child)
+                return match
+            }
+            safeRecycle(child)
+        }
+        return null
+    }
+
+    private fun resolveSentenceSliceForNode(
+        node: AccessibilityNodeInfo,
+        fullText: String,
+        bounds: Rect,
+        rawX: Int,
+        rawY: Int
+    ): SentenceSplitter.SentenceSlice? {
+        val slices = SentenceSplitter.splitSentences(fullText)
+        if (slices.isEmpty()) return null
+        if (slices.size == 1) return slices[0]
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val textLen = fullText.length.coerceAtMost(2000)
+            val extrasArgs = Bundle().apply {
+                putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, 0)
+                putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, textLen)
+            }
+            val refreshed = runCatching {
+                node.refreshWithExtraData(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY, extrasArgs)
+            }.getOrDefault(false)
+
+            if (refreshed) {
+                val locations: Array<RectF>? = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        node.extras.getParcelableArray(
+                            AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY,
+                            RectF::class.java
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        node.extras.getParcelableArray(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY)
+                            ?.filterIsInstance<RectF>()
+                            ?.toTypedArray()
+                    }
+                }.getOrNull()
+
+                if (!locations.isNullOrEmpty()) {
+                    var bestIdx = -1
+                    var bestDistSq = Float.MAX_VALUE
+                    val px = rawX.toFloat()
+                    val py = rawY.toFloat()
+                    for (i in locations.indices) {
+                        val r = locations[i] ?: continue
+                        if (r.isEmpty) continue
+                        val cx = r.centerX()
+                        val cy = r.centerY()
+                        // Dikey uzaklığı biraz daha ağır tart ki aynı satırdaki doğru cümleye yapışsın
+                        val dx = px - cx
+                        val dy = (py - cy) * 1.4f
+                        val dSq = dx * dx + dy * dy
+                        if (dSq < bestDistSq) {
+                            bestDistSq = dSq
+                            bestIdx = i
+                        }
+                    }
+                    if (bestIdx >= 0) {
+                        SentenceSplitter.pickSentenceByCharIndex(slices, bestIdx)?.let { return it }
+                    }
+                }
+            }
+        }
+
+        val fraction = ((rawY - bounds.top).toFloat() / bounds.height().coerceAtLeast(1)).coerceIn(0f, 1f)
+        return SentenceSplitter.pickSentenceByVerticalFraction(slices, fraction)
     }
 
     /**
@@ -573,6 +802,8 @@ class SmartReaderAccessibilityService : AccessibilityService() {
      * tam (rawX, rawY) koordinatına gerçek sistem dokunuşu gönderir.
      */
     fun dispatchTapAt(x: Float, y: Float, onFinished: () -> Unit): Boolean {
+        invalidateScanCache()
+        SystemBridge.recordLastTapPoint(x.toInt(), y.toInt())
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
             onFinished()
             return false
@@ -580,7 +811,7 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         val safeX = x.coerceAtLeast(1f)
         val safeY = y.coerceAtLeast(1f)
         val path = Path().apply { moveTo(safeX, safeY) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 40L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 32L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
         val callback = object : GestureResultCallback() {
@@ -609,9 +840,10 @@ class SmartReaderAccessibilityService : AccessibilityService() {
         startY: Float,
         endX: Float,
         endY: Float,
-        durationMs: Long = 220L,
+        durationMs: Long = 200L,
         onFinished: () -> Unit
     ): Boolean {
+        invalidateScanCache()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
             onFinished()
             return false
@@ -974,11 +1206,16 @@ class SmartReaderAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
+        invalidateScanCache()
         focusBox?.destroy()
         focusBox = null
         liveCaption?.destroy()
         liveCaption = null
         SystemBridge.detachAccessibilityService(this)
         super.onDestroy()
+    }
+
+    companion object {
+        private const val SCAN_CACHE_TTL_MS = 150L
     }
 }

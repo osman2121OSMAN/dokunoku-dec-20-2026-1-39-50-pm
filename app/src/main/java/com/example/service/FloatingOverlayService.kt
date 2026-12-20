@@ -12,12 +12,14 @@ import android.content.pm.ServiceInfo
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
@@ -35,23 +37,27 @@ import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.core.ScanHelpers
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * DokunOku Lite v1.8.0 — Hafif sistem geneli yüzen düğme:
- * - Kaydedilen konumda açılır (mavi = normal, yeşil = Tara modu).
- * - İnce, sürüklenebilir "Tara Açık | ▲ | ▼ | Kapat" çubuğu.
- * - Tek parmak yavaş gezdir: öğe oku; tek parmak hızlı flick: VelocityTracker + ACTION_SCROLL yedekli kaydırma.
- * - 1 parmak kısa tık (< 18 px, < 250 ms): Öğeyi açar ve Tara açık kalır.
- * - 2 parmak kaydır (pointerCount >= 2): Tara kapanmadan sayfa ve liste kaydırma.
- * - Seç ve Dinle: 45 ms hızlı overlay kaldırma sonrası Rect.intersects tarama.
+ * DokunOku Lite v1.9.0 — 185 Hz akıcı sistem geneli yüzen düğme ve Parmakla Tara katmanı:
+ * - Arka plan HandlerThread + generation/requestId kontrolü (Main Thread kilitlenmez).
+ * - 50 ms + 14 px hareket throttling; eski/gecikmiş kutu çizimleri atılır.
+ * - Kompakt sürüklenebilir çubuk (konum hafızalı, durum çubuğu hemen altı, vektör ▲/▼ okları + Türkçe contentDescription).
+ * - Yüzen düğme: kenara yapışma, boşta %65 saydamlık, alt etiketlerin üstünde varsayılan konum.
+ * - Tek parmak flick, 2 parmak kaydırma ve mini oklarla garantili kaydırma.
  */
 class FloatingOverlayService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var scanThread: HandlerThread? = null
+    private var scanHandler: Handler? = null
+    private val scanGeneration = AtomicLong(0L)
+
     private lateinit var windowManager: WindowManager
     private var bubbleView: View? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
@@ -62,7 +68,13 @@ class FloatingOverlayService : Service() {
     private var fingerScanParams: WindowManager.LayoutParams? = null
     private var fingerScanBarView: View? = null
     private var isDispatchingGesture = false
+
     private val restoreScanTouchRunnable = Runnable { restoreFingerScanTouch() }
+    private val dimBubbleRunnable = Runnable {
+        if (menuView == null && fingerScanOverlayView == null && selectionOverlayView == null) {
+            bubbleView?.animate()?.alpha(IDLE_BUBBLE_ALPHA)?.setDuration(220L)?.start()
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -70,6 +82,11 @@ class FloatingOverlayService : Service() {
         super.onCreate()
         SystemBridge.ensureInitialized(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
+        val thread = HandlerThread("DokunOkuScanThread", Thread.NORM_PRIORITY + 1).apply { start() }
+        scanThread = thread
+        scanHandler = Handler(thread.looper)
+
         startForegroundSafely()
 
         if (!Settings.canDrawOverlays(this)) {
@@ -144,15 +161,28 @@ class FloatingOverlayService : Service() {
         else
             @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
 
+    private fun statusBarHeightPx(): Int {
+        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (resId > 0) resources.getDimensionPixelSize(resId) else dp(28)
+    }
+
+    private fun wakeBubbleAlpha() {
+        mainHandler.removeCallbacks(dimBubbleRunnable)
+        bubbleView?.animate()?.cancel()
+        bubbleView?.alpha = 1f
+        mainHandler.postDelayed(dimBubbleRunnable, BUBBLE_IDLE_DIM_MS)
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun createBubbleOverlay() {
-        val sizePx = dp(50)
+        val sizePx = dp(48)
         val dm = resources.displayMetrics
         val saved = SystemBridge.settings.value
-        val defaultX = dm.widthPixels - sizePx - dp(10)
-        val defaultY = (dm.heightPixels * 0.45f).toInt()
+        val defaultX = dm.widthPixels - sizePx - dp(8)
+        // Alt köşe uygulama etiketlerinin (ör. "Bilge Yapay Zeka") biraz üstünde konumlandır
+        val defaultY = (dm.heightPixels * 0.62f).toInt()
         val initialX = if (saved.bubblePosX >= 0) saved.bubblePosX.coerceIn(0, dm.widthPixels - sizePx) else defaultX
-        val initialY = if (saved.bubblePosY >= 0) saved.bubblePosY.coerceIn(dp(24), dm.heightPixels - sizePx - dp(32)) else defaultY
+        val initialY = if (saved.bubblePosY >= 0) saved.bubblePosY.coerceIn(statusBarHeightPx(), dm.heightPixels - sizePx - dp(48)) else defaultY
 
         val params = WindowManager.LayoutParams(
             sizePx,
@@ -171,13 +201,14 @@ class FloatingOverlayService : Service() {
         val container = FrameLayout(this).apply {
             background = buildBubbleDrawable(scanActive = false)
             elevation = dp(8).toFloat()
+            alpha = IDLE_BUBBLE_ALPHA
             contentDescription = "DokunOku yüzen Seç ve Dinle düğmesi"
         }
 
         val icon = ImageView(this).apply {
             setImageResource(android.R.drawable.ic_lock_silent_mode_off)
             setColorFilter(Color.parseColor("#002330"))
-            val pad = dp(12)
+            val pad = dp(11)
             setPadding(pad, pad, pad, pad)
         }
         container.addView(
@@ -192,8 +223,9 @@ class FloatingOverlayService : Service() {
         var isDragging = false
 
         container.setOnTouchListener { _, event ->
-            when (event.action) {
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    wakeBubbleAlpha()
                     initX = params.x
                     initY = params.y
                     touchX = event.rawX
@@ -207,7 +239,7 @@ class FloatingOverlayService : Service() {
                     if (abs(dx) > dp(6) || abs(dy) > dp(6)) {
                         isDragging = true
                         params.x = (initX + dx).coerceIn(0, resources.displayMetrics.widthPixels - sizePx)
-                        params.y = (initY + dy).coerceIn(dp(24), resources.displayMetrics.heightPixels - sizePx - dp(32))
+                        params.y = (initY + dy).coerceIn(statusBarHeightPx(), resources.displayMetrics.heightPixels - sizePx - dp(40))
                         runCatching { windowManager.updateViewLayout(container, params) }
                     }
                     true
@@ -222,10 +254,15 @@ class FloatingOverlayService : Service() {
                         }
                     } else {
                         val screenW = resources.displayMetrics.widthPixels
-                        params.x = if (params.x + sizePx / 2 < screenW / 2) dp(8) else screenW - sizePx - dp(8)
+                        params.x = if (params.x + sizePx / 2 < screenW / 2) dp(6) else screenW - sizePx - dp(6)
                         runCatching { windowManager.updateViewLayout(container, params) }
                         SystemBridge.saveBubblePosition(params.x, params.y)
                     }
+                    wakeBubbleAlpha()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    wakeBubbleAlpha()
                     true
                 }
                 else -> false
@@ -233,6 +270,7 @@ class FloatingOverlayService : Service() {
         }
 
         container.setOnLongClickListener {
+            wakeBubbleAlpha()
             exitFingerScanMode()
             exitSelectToSpeakMode()
             toggleMenuOverlay()
@@ -266,38 +304,48 @@ class FloatingOverlayService : Service() {
         exitFingerScanMode()
         removeMenuOverlay()
         if (selectionOverlayView != null) return
+        SystemBridge.invalidateScanCache()
+        bubbleView?.alpha = 1f
 
         val canvasView = SelectionRegionView(
             context = this,
             onTap = { x, y ->
                 exitSelectToSpeakMode()
                 mainHandler.postDelayed({
-                    val hit = SystemBridge.findNodeTextAtPoint(x, y)
-                    if (hit != null) {
-                        SystemBridge.showFocusBox(hit.second)
-                        if (SystemBridge.settings.value.clickSoundEnabled) {
-                            SystemBridge.cuesManager?.playFocusTick()
+                    scanHandler?.post {
+                        val hit = SystemBridge.findNodeTextAtPoint(x, y)
+                        mainHandler.post {
+                            if (hit != null) {
+                                SystemBridge.showFocusBox(hit.second)
+                                if (SystemBridge.settings.value.clickSoundEnabled) {
+                                    SystemBridge.cuesManager?.playFocusTick()
+                                }
+                                SystemBridge.showLiveCaption(hit.first)
+                                SystemBridge.ttsManager?.speak(hit.first, flush = true)
+                            } else {
+                                SystemBridge.showToastOnMain("Bu noktada okunabilir metin yok")
+                            }
                         }
-                        SystemBridge.showLiveCaption(hit.first)
-                        SystemBridge.ttsManager?.speak(hit.first, flush = true)
-                    } else {
-                        SystemBridge.showToastOnMain("Bu noktada okunabilir metin yok")
                     }
-                }, 45L)
+                }, 35L)
             },
             onDragSelect = { rect ->
                 exitSelectToSpeakMode()
                 mainHandler.postDelayed({
-                    val items = SystemBridge.findNodeTextsInRect(rect)
-                    if (items.isNotEmpty()) {
-                        SystemBridge.showFocusBox(rect)
-                        val combined = items.joinToString(". ") { it.first }
-                        SystemBridge.showLiveCaption(combined.take(180))
-                        SystemBridge.ttsManager?.speak(combined, flush = true)
-                    } else {
-                        SystemBridge.showToastOnMain("Seçilen alanda metin yok")
+                    scanHandler?.post {
+                        val items = SystemBridge.findNodeTextsInRect(rect)
+                        mainHandler.post {
+                            if (items.isNotEmpty()) {
+                                SystemBridge.showFocusBox(rect)
+                                val combined = items.joinToString(". ") { it.first }
+                                SystemBridge.showLiveCaption(combined.take(180))
+                                SystemBridge.ttsManager?.speak(combined, flush = true)
+                            } else {
+                                SystemBridge.showToastOnMain("Seçilen alanda metin yok")
+                            }
+                        }
                     }
-                }, 45L)
+                }, 35L)
             }
         )
 
@@ -369,7 +417,9 @@ class FloatingOverlayService : Service() {
         }
         addBarAction("Kapat", "#7F1D1D", isLast = true) {
             exitSelectToSpeakMode()
+            SystemBridge.stopAllSpeech()
             SystemBridge.hideFocusBoxImmediate()
+            SystemBridge.hideLiveCaption()
         }
 
         selectionOverlayView = canvasView
@@ -386,42 +436,54 @@ class FloatingOverlayService : Service() {
         selectionBarView = null
         selectionOverlayView?.let { runCatching { windowManager.removeView(it) } }
         selectionOverlayView = null
+        wakeBubbleAlpha()
     }
 
-    /**
-     * Parmakla Tara (Gezdirerek Oku) modu:
-     * - 1 parmak gezdir: DokunOku'nun kendi MainActivity'si ve tüm uygulamalar dahil anlık okur.
-     * - 1 parmak kısa tık (< 18 px, < 250 ms): Öğeyi açar ve Tara açık kalır.
-     * - 2 parmak kaydır: Tara kapanmadan alttaki sayfa/listeyi kaydırır.
-     * - İnce ve sürüklenebilir "Tara Açık | Kapat" çubuğu.
-     */
     @SuppressLint("ClickableViewAccessibility")
     private fun enterFingerScanMode() {
         exitSelectToSpeakMode()
         removeMenuOverlay()
         if (fingerScanOverlayView != null) return
+        SystemBridge.invalidateScanCache()
+        scanGeneration.incrementAndGet()
+        mainHandler.removeCallbacks(dimBubbleRunnable)
+        bubbleView?.alpha = 1f
 
         val scanOverlay = FingerScanOverlayView(
             context = this,
-            moveThresholdPx = dp(6).toFloat(),
-            onScanHit = { hit ->
-                SystemBridge.showFocusBox(hit.bounds)
-                if (SystemBridge.settings.value.clickSoundEnabled) {
-                    SystemBridge.cuesManager?.playFocusTick()
+            moveThresholdPx = dp(6).coerceAtLeast(14).toFloat(),
+            onRequestScan = { x, y, isSameNodeDebounce ->
+                val gen = scanGeneration.incrementAndGet()
+                val bg = scanHandler ?: return@FingerScanOverlayView
+                bg.post {
+                    if (gen != scanGeneration.get()) return@post
+                    val hit = SystemBridge.findNodeForScanAtPoint(x, y) ?: return@post
+                    if (gen != scanGeneration.get()) return@post
+                    if (!isSameNodeDebounce(hit.uniqueKey)) return@post
+                    mainHandler.post {
+                        if (gen != scanGeneration.get() || fingerScanOverlayView == null) return@post
+                        SystemBridge.showFocusBox(hit.bounds, generation = gen)
+                        if (SystemBridge.settings.value.clickSoundEnabled) {
+                            SystemBridge.cuesManager?.playFocusTick()
+                        }
+                        if (SystemBridge.settings.value.hapticsEnabled) {
+                            SystemBridge.cuesManager?.playTapHaptic()
+                        }
+                        SystemBridge.showLiveCaption(hit.spokenText)
+                        SystemBridge.ttsManager?.speak(hit.spokenText, flush = true)
+                    }
                 }
-                if (SystemBridge.settings.value.hapticsEnabled) {
-                    SystemBridge.cuesManager?.playTapHaptic()
-                }
-                SystemBridge.showLiveCaption(hit.spokenText)
-                SystemBridge.ttsManager?.speak(hit.spokenText, flush = true)
             },
             onShortTap = { rawX, rawY ->
+                scanGeneration.incrementAndGet()
                 passThroughShortTap(rawX, rawY)
             },
             onFlickSwipe = { sx, sy, ex, ey ->
+                scanGeneration.incrementAndGet()
                 passThroughFlickSwipe(sx, sy, ex, ey)
             },
             onTwoFingerSwipe = { sx, sy, ex, ey ->
+                scanGeneration.incrementAndGet()
                 passThroughTwoFingerSwipe(sx, sy, ex, ey)
             }
         )
@@ -439,27 +501,34 @@ class FloatingOverlayService : Service() {
         }
 
         val dm = resources.displayMetrics
+        val saved = SystemBridge.settings.value
+        val safeTop = statusBarHeightPx() + dp(4)
+        val defaultBarX = (dm.widthPixels / 2) - dp(112)
+        val initialBarX = if (saved.scanBarPosX >= 0) saved.scanBarPosX.coerceIn(0, dm.widthPixels - dp(215)) else defaultBarX
+        val initialBarY = if (saved.scanBarPosY >= 0) saved.scanBarPosY.coerceIn(safeTop, dm.heightPixels - dp(60)) else safeTop
+
         val barParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (dm.widthPixels / 2) - dp(128)
-            y = dp(40)
+            x = initialBarX
+            y = initialBarY
             title = "DokunOku Overlay Tara Açık Bar"
         }
 
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(3), dp(4), dp(3))
+            setPadding(dp(8), dp(2), dp(4), dp(2))
             background = GradientDrawable().apply {
-                cornerRadius = dp(24).toFloat()
+                cornerRadius = dp(20).toFloat()
                 setColor(Color.parseColor("#E60B1220"))
-                setStroke(dp(1.2f), Color.parseColor("#4ADE80"))
+                setStroke(dp(1), Color.parseColor("#4ADE80"))
             }
             elevation = dp(14).toFloat()
         }
@@ -467,9 +536,9 @@ class FloatingOverlayService : Service() {
         val dragLabel = TextView(this).apply {
             text = "Tara Açık"
             setTextColor(Color.parseColor("#A7F3D0"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(4), dp(10), dp(8), dp(10))
-            contentDescription = "Tara Açık — sürükleyerek taşıyın"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(4), dp(8), dp(6), dp(8))
+            contentDescription = "Parmakla Tara açık"
         }
 
         var barInitX = 0
@@ -486,51 +555,51 @@ class FloatingOverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    barParams.x = (barInitX + (event.rawX - barTouchX).toInt()).coerceIn(0, dm.widthPixels - dp(236))
-                    barParams.y = (barInitY + (event.rawY - barTouchY).toInt()).coerceIn(dp(20), dm.heightPixels - dp(60))
+                    barParams.x = (barInitX + (event.rawX - barTouchX).toInt()).coerceIn(0, dm.widthPixels - dp(215))
+                    barParams.y = (barInitY + (event.rawY - barTouchY).toInt()).coerceIn(safeTop, dm.heightPixels - dp(56))
                     runCatching { windowManager.updateViewLayout(bar, barParams) }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    SystemBridge.saveScanBarPosition(barParams.x, barParams.y)
                     true
                 }
                 else -> true
             }
         }
 
-        fun makeMiniScrollBtn(symbol: String, description: String, forward: Boolean): TextView =
-            TextView(this).apply {
-                text = symbol
-                setTextColor(Color.parseColor("#E0F2FE"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                gravity = Gravity.CENTER
-                contentDescription = description
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(18).toFloat()
-                    setColor(Color.parseColor("#0C4A6E"))
-                }
-                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
-                    marginEnd = dp(4)
-                }
-                setOnClickListener { triggerButtonScroll(forward = forward) }
-            }
+        val scrollUpBtn = MiniArrowButton(this, pointUp = true).apply {
+            contentDescription = "Yukarı kaydır"
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(4) }
+            setOnClickListener { triggerButtonScroll(forward = false) }
+        }
 
-        val scrollUpBtn = makeMiniScrollBtn("▲", "Yukarı kaydır", forward = false)
-        val scrollDownBtn = makeMiniScrollBtn("▼", "Aşağı kaydır", forward = true)
+        val scrollDownBtn = MiniArrowButton(this, pointUp = false).apply {
+            contentDescription = "Aşağı kaydır"
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(4) }
+            setOnClickListener { triggerButtonScroll(forward = true) }
+        }
 
         val closeBtn = TextView(this).apply {
             text = "Kapat"
+            contentDescription = "Taramayı kapat"
             setTextColor(Color.parseColor("#F8FAFC"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
             background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
+                cornerRadius = dp(16).toFloat()
                 setColor(Color.parseColor("#7F1D1D"))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                dp(40)
+                dp(36)
             )
             setOnClickListener { exitFingerScanMode() }
         }
+
         bar.addView(dragLabel)
         bar.addView(scrollUpBtn)
         bar.addView(scrollDownBtn)
@@ -561,14 +630,13 @@ class FloatingOverlayService : Service() {
         runCatching { windowManager.updateViewLayout(overlay, params) }
 
         mainHandler.removeCallbacks(restoreScanTouchRunnable)
-        // Hızlı ve güvenli zaman aşımı (320 ms)
-        mainHandler.postDelayed(restoreScanTouchRunnable, 320L)
+        mainHandler.postDelayed(restoreScanTouchRunnable, 280L)
 
         mainHandler.postDelayed({
             SystemBridge.dispatchTapAtPoint(rawX, rawY) {
-                mainHandler.postDelayed(restoreScanTouchRunnable, 60L)
+                mainHandler.postDelayed(restoreScanTouchRunnable, 40L)
             }
-        }, 25L)
+        }, 12L)
     }
 
     private fun passThroughFlickSwipe(startX: Float, startY: Float, endX: Float, endY: Float) {
@@ -582,13 +650,13 @@ class FloatingOverlayService : Service() {
         runCatching { windowManager.updateViewLayout(overlay, params) }
 
         mainHandler.removeCallbacks(restoreScanTouchRunnable)
-        mainHandler.postDelayed(restoreScanTouchRunnable, 620L)
+        mainHandler.postDelayed(restoreScanTouchRunnable, 500L)
 
         mainHandler.postDelayed({
-            SystemBridge.dispatchSwipeWithFallback(startX, startY, endX, endY, durationMs = 200L) {
-                mainHandler.postDelayed(restoreScanTouchRunnable, 55L)
+            SystemBridge.dispatchSwipeWithFallback(startX, startY, endX, endY, durationMs = 190L) {
+                mainHandler.postDelayed(restoreScanTouchRunnable, 40L)
             }
-        }, 20L)
+        }, 12L)
     }
 
     private fun triggerButtonScroll(forward: Boolean) {
@@ -597,18 +665,20 @@ class FloatingOverlayService : Service() {
         if (isDispatchingGesture) return
         isDispatchingGesture = true
 
+        scanGeneration.incrementAndGet()
         SystemBridge.hideFocusBoxImmediate()
+        SystemBridge.invalidateScanCache()
         params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         runCatching { windowManager.updateViewLayout(overlay, params) }
 
         mainHandler.removeCallbacks(restoreScanTouchRunnable)
-        mainHandler.postDelayed(restoreScanTouchRunnable, 520L)
+        mainHandler.postDelayed(restoreScanTouchRunnable, 460L)
 
         mainHandler.postDelayed({
             SystemBridge.scrollByButton(forward = forward) {
-                mainHandler.postDelayed(restoreScanTouchRunnable, 55L)
+                mainHandler.postDelayed(restoreScanTouchRunnable, 45L)
             }
-        }, 20L)
+        }, 12L)
     }
 
     private fun passThroughTwoFingerSwipe(startX: Float, startY: Float, endX: Float, endY: Float) {
@@ -622,13 +692,13 @@ class FloatingOverlayService : Service() {
         runCatching { windowManager.updateViewLayout(overlay, params) }
 
         mainHandler.removeCallbacks(restoreScanTouchRunnable)
-        mainHandler.postDelayed(restoreScanTouchRunnable, 620L)
+        mainHandler.postDelayed(restoreScanTouchRunnable, 540L)
 
         mainHandler.postDelayed({
-            SystemBridge.dispatchSwipeWithFallback(startX, startY, endX, endY, durationMs = 220L) {
-                mainHandler.postDelayed(restoreScanTouchRunnable, 60L)
+            SystemBridge.dispatchSwipeWithFallback(startX, startY, endX, endY, durationMs = 210L) {
+                mainHandler.postDelayed(restoreScanTouchRunnable, 45L)
             }
-        }, 25L)
+        }, 12L)
     }
 
     private fun restoreFingerScanTouch() {
@@ -644,9 +714,13 @@ class FloatingOverlayService : Service() {
     }
 
     private fun exitFingerScanMode() {
+        scanGeneration.incrementAndGet()
         mainHandler.removeCallbacks(restoreScanTouchRunnable)
         isDispatchingGesture = false
+        SystemBridge.stopAllSpeech()
         SystemBridge.hideFocusBoxImmediate()
+        SystemBridge.hideLiveCaption()
+        SystemBridge.invalidateScanCache()
         val wasActive = fingerScanOverlayView != null || fingerScanBarView != null
         fingerScanBarView?.let { runCatching { windowManager.removeView(it) } }
         fingerScanBarView = null
@@ -654,6 +728,7 @@ class FloatingOverlayService : Service() {
         fingerScanOverlayView = null
         fingerScanParams = null
         bubbleView?.background = buildBubbleDrawable(scanActive = false)
+        wakeBubbleAlpha()
         if (wasActive) {
             SystemBridge.showToastOnMain("Normal tek dokunuş moduna dönüldü")
         }
@@ -664,6 +739,7 @@ class FloatingOverlayService : Service() {
             removeMenuOverlay()
             return
         }
+        bubbleView?.alpha = 1f
         val params = WindowManager.LayoutParams(
             dp(256),
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -710,7 +786,10 @@ class FloatingOverlayService : Service() {
         addBtn("Parmakla Tara (Gezdir)", "#0369A1") { enterFingerScanMode() }
         addBtn("Seç ve Dinle", "#085F46") { enterSelectToSpeakMode() }
         addBtn("Ekranı Oku", "#0A4A5E") { SystemBridge.readActiveScreen() }
-        addBtn("Sustur", "#5C1B2A") { SystemBridge.stopAllSpeech() }
+        addBtn("Sustur", "#5C1B2A") {
+            SystemBridge.stopAllSpeech()
+            SystemBridge.hideLiveCaption()
+        }
 
         val navRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -756,10 +835,16 @@ class FloatingOverlayService : Service() {
     private fun removeMenuOverlay() {
         menuView?.let { runCatching { windowManager.removeView(it) } }
         menuView = null
+        wakeBubbleAlpha()
     }
 
     override fun onDestroy() {
+        scanGeneration.incrementAndGet()
         mainHandler.removeCallbacksAndMessages(null)
+        scanHandler?.removeCallbacksAndMessages(null)
+        scanThread?.quitSafely()
+        scanThread = null
+        scanHandler = null
         exitFingerScanMode()
         exitSelectToSpeakMode()
         removeMenuOverlay()
@@ -773,13 +858,54 @@ class FloatingOverlayService : Service() {
     private fun dp(value: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
 
-    private fun dp(value: Float): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics).toInt()
+    /**
+     * Unicode ▲/▼ yerine vektör Path çizimli mini kaydırma düğmesi:
+     * Hiçbir TTS motoru "Yukarı bakan içi dolu üçgen" okumaz; yalnızca contentDescription okunur.
+     */
+    private class MiniArrowButton(
+        context: Context,
+        private val pointUp: Boolean
+    ) : View(context) {
+        private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E0F2FE")
+            style = Paint.Style.FILL
+        }
+        private val path = Path()
+
+        init {
+            background = GradientDrawable().apply {
+                cornerRadius = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 16f, resources.displayMetrics)
+                setColor(Color.parseColor("#0C4A6E"))
+            }
+            isClickable = true
+            isFocusable = true
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f
+            val halfW = width * 0.19f
+            val halfH = height * 0.15f
+            path.reset()
+            if (pointUp) {
+                path.moveTo(cx, cy - halfH)
+                path.lineTo(cx - halfW, cy + halfH)
+                path.lineTo(cx + halfW, cy + halfH)
+            } else {
+                path.moveTo(cx, cy + halfH)
+                path.lineTo(cx - halfW, cy - halfH)
+                path.lineTo(cx + halfW, cy - halfH)
+            }
+            path.close()
+            canvas.drawPath(path, arrowPaint)
+        }
+    }
 
     private class FingerScanOverlayView(
         context: Context,
         private val moveThresholdPx: Float,
-        private val onScanHit: (ScannedNodeHit) -> Unit,
+        private val onRequestScan: (x: Int, y: Int, acceptKey: (String) -> Boolean) -> Unit,
         private val onShortTap: (Float, Float) -> Unit,
         private val onFlickSwipe: (Float, Float, Float, Float) -> Unit,
         private val onTwoFingerSwipe: (Float, Float, Float, Float) -> Unit
@@ -791,6 +917,8 @@ class FloatingOverlayService : Service() {
         private var downRawY = 0f
         private var downTimeMs = 0L
         private var maxMoveDistancePx = 0f
+
+        @Volatile
         private var lastSpokenKey: String? = null
         private var velocityTracker: VelocityTracker? = null
 
@@ -799,6 +927,15 @@ class FloatingOverlayService : Service() {
         private var swipeStartY = 0f
         private var swipeEndX = 0f
         private var swipeEndY = 0f
+
+        private val acceptKeyFn: (String) -> Boolean = { key ->
+            if (key != lastSpokenKey) {
+                lastSpokenKey = key
+                true
+            } else {
+                false
+            }
+        }
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -816,7 +953,7 @@ class FloatingOverlayService : Service() {
                     lastX = event.rawX
                     lastY = event.rawY
                     lastCheckTimeMs = now
-                    probePoint(event.rawX.toInt(), event.rawY.toInt())
+                    onRequestScan(event.rawX.toInt(), event.rawY.toInt(), acceptKeyFn)
                     return true
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
@@ -848,11 +985,12 @@ class FloatingOverlayService : Service() {
                     }
                     val movedEnough = abs(event.rawX - lastX) >= moveThresholdPx ||
                         abs(event.rawY - lastY) >= moveThresholdPx
-                    if (movedEnough && (now - lastCheckTimeMs) >= 40L) {
+                    // 185 Hz akıcılık: minimum 50 ms aralık + 14 px eşik
+                    if (movedEnough && (now - lastCheckTimeMs) >= SCAN_THROTTLE_MS) {
                         lastX = event.rawX
                         lastY = event.rawY
                         lastCheckTimeMs = now
-                        probePoint(event.rawX.toInt(), event.rawY.toInt())
+                        onRequestScan(event.rawX.toInt(), event.rawY.toInt(), acceptKeyFn)
                     }
                     return true
                 }
@@ -874,9 +1012,7 @@ class FloatingOverlayService : Service() {
                     }
 
                     val elapsed = System.currentTimeMillis() - downTimeMs
-                    val dx = event.rawX - downRawX
-                    val dy = event.rawY - downRawY
-                    val distFromDown = hypot(dx, dy)
+                    val distFromDown = hypot(event.rawX - downRawX, event.rawY - downRawY)
                     if (distFromDown > maxMoveDistancePx) {
                         maxMoveDistancePx = distFromDown
                     }
@@ -915,14 +1051,6 @@ class FloatingOverlayService : Service() {
                 sy += event.getY(i)
             }
             return (sx / count) to (sy / count)
-        }
-
-        private fun probePoint(x: Int, y: Int) {
-            val hit = SystemBridge.findNodeForScanAtPoint(x, y) ?: return
-            if (hit.uniqueKey != lastSpokenKey) {
-                lastSpokenKey = hit.uniqueKey
-                onScanHit(hit)
-            }
         }
     }
 
@@ -990,6 +1118,9 @@ class FloatingOverlayService : Service() {
 
     companion object {
         private const val NOTIF_ID = 4102
+        private const val SCAN_THROTTLE_MS = 50L
+        private const val IDLE_BUBBLE_ALPHA = 0.65f
+        private const val BUBBLE_IDLE_DIM_MS = 2200L
         const val ACTION_STOP = "com.example.action.STOP_OVERLAY"
         const val ACTION_START_SELECT_TO_SPEAK = "com.example.action.START_SELECT_TO_SPEAK"
         const val ACTION_START_FINGER_SCAN = "com.example.action.START_FINGER_SCAN"

@@ -12,17 +12,19 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import com.example.core.ScanHelpers
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Güvenli yeşil odak kutusu (TYPE_ACCESSIBILITY_OVERLAY):
+ * Güvenli ve donanım hızlandırmalı yeşil odak kutusu (TYPE_ACCESSIBILITY_OVERLAY):
  * - FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE | FLAG_LAYOUT_IN_SCREEN | FLAG_LAYOUT_NO_LIMITS.
- * - Status bar / çentik bölgesine taşan, boş veya tüm ekran boyutundaki kutular çizilmez.
+ * - Generation/requestId kontrolü ile gecikmiş eski tarama sonuçları yeni kutuyu asla ezmez.
  * - hideImmediate() ile ekran geçişlerinde veya "Kapat"ta anında temizlenir.
  */
 class FocusBoxOverlayController(private val context: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val latestGeneration = AtomicLong(0L)
 
     private var frameView: View? = null
     private var isAdded = false
@@ -35,7 +37,7 @@ class FocusBoxOverlayController(private val context: Context) {
         return if (resId > 0) context.resources.getDimensionPixelSize(resId) else dp(28)
     }
 
-    fun show(bounds: Rect, durationMs: Long = AUTO_HIDE_MS) {
+    fun show(bounds: Rect, durationMs: Long = AUTO_HIDE_MS, generation: Long = -1L) {
         val dm = context.resources.displayMetrics
         if (!ScanHelpers.isValidFocusBoxBounds(
                 left = bounds.left,
@@ -50,8 +52,19 @@ class FocusBoxOverlayController(private val context: Context) {
         ) {
             return
         }
+
+        val acceptedGen = if (generation >= 0L) {
+            val prev = latestGeneration.get()
+            if (generation < prev) return
+            latestGeneration.set(generation)
+            generation
+        } else {
+            latestGeneration.incrementAndGet()
+        }
+
         val safeCopy = Rect(bounds)
         mainHandler.post {
+            if (acceptedGen < latestGeneration.get()) return@post
             showInternal(safeCopy, durationMs)
         }
     }
@@ -75,6 +88,7 @@ class FocusBoxOverlayController(private val context: Context) {
                     setStroke(dp(3), Color.parseColor("#4ADE80"))
                     cornerRadius = dp(8).toFloat()
                 }
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
         }
@@ -113,6 +127,7 @@ class FocusBoxOverlayController(private val context: Context) {
             runCatching {
                 windowManager.updateViewLayout(view, params)
             }
+            view.invalidate()
         }
 
         mainHandler.removeCallbacks(autoHideRunnable)
@@ -126,7 +141,7 @@ class FocusBoxOverlayController(private val context: Context) {
             mainHandler.removeCallbacks(autoHideRunnable)
             val view = frameView ?: return@post
             if (isAdded) {
-                view.animate().alpha(0f).setDuration(120L).withEndAction {
+                view.animate().alpha(0f).setDuration(100L).withEndAction {
                     runCatching { windowManager.removeView(view) }
                     isAdded = false
                 }.start()
@@ -135,6 +150,7 @@ class FocusBoxOverlayController(private val context: Context) {
     }
 
     fun hideImmediate() {
+        latestGeneration.incrementAndGet()
         mainHandler.removeCallbacks(autoHideRunnable)
         mainHandler.post {
             val view = frameView ?: return@post
@@ -147,6 +163,7 @@ class FocusBoxOverlayController(private val context: Context) {
     }
 
     fun destroy() {
+        latestGeneration.incrementAndGet()
         mainHandler.removeCallbacks(autoHideRunnable)
         val view = frameView
         if (view != null && isAdded) {

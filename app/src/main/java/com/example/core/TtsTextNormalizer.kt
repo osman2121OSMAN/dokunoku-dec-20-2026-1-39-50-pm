@@ -49,6 +49,10 @@ object TtsTextNormalizer {
 
     private val URL_REGEX = Regex("""(?i)\b(?:https?://|www\.)\S+""")
     private val MERSIS_REGEX = Regex("""(?i)\bmers[iİı]s(?:\s*(?:no|numaras[ıi]))?\s*[:\-]?\s*\d[\d\s\-]{5,}""")
+    private val TRUNCATED_HASH_REGEX = Regex("""(?i)\b[0-9a-f]{6,}\s*(?:\.{2,}|…)\s*[0-9a-f]{4,}\b""")
+    private val LONG_HEX_HASH_REGEX = Regex("""(?i)\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{12,}\b""")
+    private val MARKDOWN_SYMBOLS_REGEX = Regex("""[*#`_|▲▼]+""")
+    private val EQUALS_REGEX = Regex("""\s*=\s*""")
     private val ALL_CAPS_WORD_REGEX = Regex("""\b[\p{Lu}]{4,}\b""")
     private val MULTI_SPACE_REGEX = Regex("""\s{2,}""")
 
@@ -66,6 +70,16 @@ object TtsTextNormalizer {
                 "Mersis$trailingPunct"
             }
         }
+
+        // SHA-256 ve kısaltılmış hash dizilerini doğal oku ("67d69d98...94f38" -> "uzun kod")
+        text = TRUNCATED_HASH_REGEX.replace(text, "uzun kod")
+        text = LONG_HEX_HASH_REGEX.replace(text, "uzun kod")
+
+        // Markdown / kod sembollerini ve çıplak üçgen ok karakterlerini temizle
+        text = MARKDOWN_SYMBOLS_REGEX.replace(text, " ")
+
+        // Teknik çiftlerde "=" işaretini doğal boşlukla oku ("versionCode=10" -> "versionCode 10")
+        text = EQUALS_REGEX.replace(text, " ")
 
         text = ALL_CAPS_WORD_REGEX.replace(text) { match ->
             normalizeAllCapsWord(match.value)

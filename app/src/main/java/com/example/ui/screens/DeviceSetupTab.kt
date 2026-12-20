@@ -174,8 +174,16 @@ fun DeviceSetupTab(
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                 ToggleSettingRow(
-                    title = "Pencere Geçişleri",
-                    description = "Sistem Arayüzü, App finder ve klavye filtrelenerek okunur.",
+                    title = "Uzun Metinde Cümle Cümle Tara",
+                    description = "Uzun Gemini/SMS yanıtlarında dokunulan cümleyi okur (varsayılan Açık).",
+                    checked = settings.sentenceBySentenceLongText,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(sentenceBySentenceLongText = v) } },
+                    testTag = "switch_sentence_by_sentence"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                ToggleSettingRow(
+                    title = "Uygulama geçişlerini seslendir",
+                    description = "Kapalıyken '... Açıldı' anonsu ve alt yazı çıkmaz (varsayılan Kapalı).",
                     checked = settings.announceWindowTransitions,
                     onCheckedChange = { v -> onUpdateSettings { it.copy(announceWindowTransitions = v) } },
                     testTag = "switch_window_transitions"
@@ -257,7 +265,7 @@ fun DeviceSetupTab(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Hızlı flick & ▲▼ kaydırma • Kısa tıkla aç • Yerel & Çevrimdışı",
+                    text = "185 Hz akıcı tarama • Cümle cümle okuma • Yerel & Çevrimdışı",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                 )
