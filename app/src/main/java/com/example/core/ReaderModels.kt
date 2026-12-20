@@ -157,5 +157,6 @@ data class ReaderSettings(
     val bubblePosX: Int = -1,
     val bubblePosY: Int = -1,
     val stopSpeechOnHomeReturn: Boolean = true,
+    val shortenUrlsInTts: Boolean = true,
     val darkThemeEnabled: Boolean = true
 )

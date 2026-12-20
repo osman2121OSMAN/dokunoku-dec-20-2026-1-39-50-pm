@@ -32,6 +32,7 @@ class SmartReaderAccessibilityService : AccessibilityService() {
     private var liveCaption: LiveCaptionOverlayController? = null
 
     private var lastWindowPkg: String = ""
+    private var lastSeenActiveAppPkg: String = ""
     private var lastWindowTitle: String = ""
     private var lastWindowTimeMs: Long = 0L
 
@@ -128,12 +129,13 @@ class SmartReaderAccessibilityService : AccessibilityService() {
                     val title = appLabel.ifBlank {
                         event.text.joinToString(" ").trim()
                     }
-                    val isRealWindowSwitch = pkg.isNotBlank() && pkg != lastWindowPkg &&
+                    val isRealWindowSwitch = pkg.isNotBlank() && pkg != lastSeenActiveAppPkg &&
                         !NoiseFilter.isKeyboardOrImePackage(pkg) &&
                         pkg != "com.android.systemui"
 
-                    // Ekran/uygulama değiştiğinde eski yeşil odak kutusunu anında temizle (Akbank SMS -> Ana Ekran vb.)
+                    // Ekran/uygulama değiştiğinde eski yeşil odak kutusunu anında temizle (Akbank/Hepsiburada SMS -> Ana Ekran vb.)
                     if (isRealWindowSwitch) {
+                        lastSeenActiveAppPkg = pkg
                         focusBox?.hideImmediate()
                     }
 
@@ -637,6 +639,160 @@ class SmartReaderAccessibilityService : AccessibilityService() {
             mainHandler.post(onFinished)
         }
         return dispatched
+    }
+
+    /**
+     * Önce dispatchGesture ile gerçek kaydırmayı dener; HyperOS gesture'ı iptal ederse veya
+     * false dönerse otomatik olarak o noktadaki scrollable AccessibilityNodeInfo üzerinde
+     * ACTION_SCROLL_FORWARD / ACTION_SCROLL_BACKWARD çalıştırır.
+     */
+    fun dispatchSwipeWithScrollFallback(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        durationMs: Long = 210L,
+        onFinished: () -> Unit
+    ): Boolean {
+        val direction = ScanHelpers.classifySwipeDirection(endX - startX, endY - startY)
+        val forward = ScanHelpers.isForwardScroll(direction)
+        val dm = resources.displayMetrics
+        val (targetEndX, targetEndY) = ScanHelpers.computeExpandedSwipeEnd(
+            startX = startX,
+            startY = startY,
+            endX = endX,
+            endY = endY,
+            screenWidth = dm.widthPixels,
+            screenHeight = dm.heightPixels
+        )
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            val ok = performSmartScrollAt(startX.toInt(), startY.toInt(), forward)
+            mainHandler.post(onFinished)
+            return ok
+        }
+
+        val path = Path().apply {
+            moveTo(startX.coerceAtLeast(1f), startY.coerceAtLeast(1f))
+            lineTo(targetEndX.coerceAtLeast(1f), targetEndY.coerceAtLeast(1f))
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(110L, 420L))
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+
+        val callback = object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                mainHandler.post(onFinished)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                performSmartScrollAt(startX.toInt(), startY.toInt(), forward)
+                mainHandler.post(onFinished)
+            }
+        }
+        val dispatched = runCatching {
+            dispatchGesture(gesture, callback, mainHandler)
+        }.getOrDefault(false)
+        if (!dispatched) {
+            val fallbackOk = performSmartScrollAt(startX.toInt(), startY.toInt(), forward)
+            mainHandler.post(onFinished)
+            return fallbackOk
+        }
+        return true
+    }
+
+    /**
+     * Mini ▲ / ▼ düğmeleri için garantili kaydırma:
+     * Önce doğrudan en iyi kaydırılabilir düğümde ACTION_SCROLL_FORWARD / BACKWARD çalıştırır
+     * (uzun SMS ve listelerde anlık ve %100 güvenilir); bulunamazsa dispatchSwipe kullanır.
+     */
+    fun scrollByButton(forward: Boolean, onFinished: () -> Unit): Boolean {
+        val dm = resources.displayMetrics
+        val cx = dm.widthPixels / 2
+        val cy = dm.heightPixels / 2
+        if (performSmartScrollAt(cx, cy, forward)) {
+            mainHandler.post(onFinished)
+            return true
+        }
+        val startY = if (forward) dm.heightPixels * 0.72f else dm.heightPixels * 0.30f
+        val endY = if (forward) dm.heightPixels * 0.28f else dm.heightPixels * 0.72f
+        return dispatchSwipe(cx.toFloat(), startY, cx.toFloat(), endY, durationMs = 240L, onFinished = onFinished)
+    }
+
+    /**
+     * Belirtilen (x, y) noktasında (yoksa penceredeki en büyük) kaydırılabilir düğümü bulup
+     * ACTION_SCROLL_FORWARD / ACTION_SCROLL_BACKWARD uygular.
+     */
+    fun performSmartScrollAt(x: Int, y: Int, forward: Boolean): Boolean {
+        val targetAction = if (forward) {
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+        } else {
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        }
+
+        val roots = collectCandidateRoots(pointX = x, pointY = y).ifEmpty { collectCandidateRoots() }
+        if (roots.isEmpty()) return false
+
+        try {
+            val atPointMatches = mutableListOf<ScrollCandidate>()
+            val anyMatches = mutableListOf<ScrollCandidate>()
+            for ((winIndex, root) in roots.withIndex()) {
+                collectScrollableCandidates(root, x, y, targetAction, winIndex, 0, atPointMatches, anyMatches)
+                if (atPointMatches.isNotEmpty() || anyMatches.isNotEmpty()) break
+            }
+
+            // Nokta içindeki en küçük kaydırılabilir konteyner (ör. iç içe ViewPager/RecyclerView) önceliklidir.
+            val ordered = atPointMatches.sortedWith(
+                compareBy<ScrollCandidate> { it.windowOrder }.thenBy { it.area }.thenByDescending { it.depth }
+            ) + anyMatches.sortedWith(
+                compareBy<ScrollCandidate> { it.windowOrder }.thenByDescending { it.area }
+            )
+
+            for (candidate in ordered) {
+                val ok = runCatching { candidate.node.performAction(targetAction) }.getOrDefault(false)
+                if (ok) return true
+            }
+            return false
+        } finally {
+            roots.forEach { safeRecycle(it) }
+        }
+    }
+
+    private data class ScrollCandidate(
+        val node: AccessibilityNodeInfo,
+        val area: Long,
+        val depth: Int,
+        val windowOrder: Int
+    )
+
+    private fun collectScrollableCandidates(
+        node: AccessibilityNodeInfo?,
+        x: Int,
+        y: Int,
+        targetAction: Int,
+        windowOrder: Int,
+        depth: Int,
+        atPointOut: MutableList<ScrollCandidate>,
+        anyOut: MutableList<ScrollCandidate>
+    ) {
+        if (node == null || depth > 45) return
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val hasAction = node.actionList.any { it.id == targetAction }
+        if ((node.isScrollable || hasAction) && !rect.isEmpty) {
+            val area = rect.width().toLong().coerceAtLeast(1L) * rect.height().toLong().coerceAtLeast(1L)
+            val candidate = ScrollCandidate(node, area, depth, windowOrder)
+            if (hasAction || node.isScrollable) {
+                if (rect.contains(x, y)) {
+                    atPointOut.add(candidate)
+                } else {
+                    anyOut.add(candidate)
+                }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectScrollableCandidates(child, x, y, targetAction, windowOrder, depth + 1, atPointOut, anyOut)
+        }
     }
 
     fun performBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)

@@ -11,6 +11,7 @@ import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
 import com.example.core.MediaVolumeRatio
+import com.example.core.TtsTextNormalizer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,6 +36,7 @@ class TtsManager(private val context: Context) {
     private var currentPitch: Float = 1.0f
     private var currentLocaleTag: String = "tr-TR"
     private var autoDetectLanguage: Boolean = true
+    private var shortenUrlsEnabled: Boolean = true
 
     private val _isReady = MutableStateFlow(false)
     val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
@@ -170,6 +172,10 @@ class TtsManager(private val context: Context) {
         autoDetectLanguage = enabled
     }
 
+    fun setShortenUrlsEnabled(enabled: Boolean) {
+        shortenUrlsEnabled = enabled
+    }
+
     fun applyLanguage(languageTag: String) {
         currentLocaleTag = languageTag
         val locale = Locale.forLanguageTag(languageTag)
@@ -206,8 +212,10 @@ class TtsManager(private val context: Context) {
         flush: Boolean = true,
         utteranceId: String = UUID.randomUUID().toString()
     ): String {
-        val clean = text.trim()
-        if (clean.isEmpty() || !_isReady.value) return utteranceId
+        val rawClean = text.trim()
+        if (rawClean.isEmpty() || !_isReady.value) return utteranceId
+        val clean = TtsTextNormalizer.normalizeForSpeech(rawClean, shortenUrls = shortenUrlsEnabled)
+        if (clean.isEmpty()) return utteranceId
         if (autoDetectLanguage) {
             maybeSwitchLocaleForText(clean)
         }

@@ -158,6 +158,14 @@ fun DeviceSetupTab(
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                 ToggleSettingRow(
+                    title = "URL ve Mersis Kısaltma",
+                    description = "Uzun linkleri 'bağlantı', Mersis numaralarını 'Mersis' olarak kısaltır.",
+                    checked = settings.shortenUrlsInTts,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(shortenUrlsInTts = v) } },
+                    testTag = "switch_shorten_urls"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                ToggleSettingRow(
                     title = "Kaydırma Konumunu Oku",
                     description = "Liste kaydırırken '14 ila 28 arası' duyurusu (varsayılan Kapalı).",
                     checked = settings.announceScrollPosition,
@@ -249,7 +257,7 @@ fun DeviceSetupTab(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "2 parmakla kaydırma • Kısa tıkla aç • Yerel & Çevrimdışı",
+                    text = "Hızlı flick & ▲▼ kaydırma • Kısa tıkla aç • Yerel & Çevrimdışı",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                 )

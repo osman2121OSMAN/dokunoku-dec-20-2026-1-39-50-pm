@@ -99,6 +99,7 @@ object SystemBridge {
                     _settings.value = loaded
                     tts.applyRateAndPitch(loaded.speechRate, loaded.speechPitch)
                     tts.applyLanguage(loaded.languageTag)
+                    tts.setShortenUrlsEnabled(loaded.shortenUrlsInTts)
                     if (!loaded.liveCaptionEnabled) {
                         accessibilityRef?.hideLiveCaption()
                     }
@@ -112,6 +113,7 @@ object SystemBridge {
         _settings.value = updated
         ttsManager?.applyRateAndPitch(updated.speechRate, updated.speechPitch)
         ttsManager?.applyLanguage(updated.languageTag)
+        ttsManager?.setShortenUrlsEnabled(updated.shortenUrlsInTts)
         if (!updated.liveCaptionEnabled) accessibilityRef?.hideLiveCaption()
         if (!updated.greenFocusBoxEnabled) accessibilityRef?.hideFocusBox()
     }
@@ -180,6 +182,29 @@ object SystemBridge {
             return false
         }
         return svc.dispatchSwipe(startX, startY, endX, endY, durationMs, onFinished)
+    }
+
+    fun dispatchSwipeWithFallback(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        durationMs: Long = 210L,
+        onFinished: () -> Unit
+    ): Boolean {
+        val svc = accessibilityRef ?: run {
+            onFinished()
+            return false
+        }
+        return svc.dispatchSwipeWithScrollFallback(startX, startY, endX, endY, durationMs, onFinished)
+    }
+
+    fun scrollByButton(forward: Boolean, onFinished: () -> Unit): Boolean {
+        val svc = accessibilityRef ?: run {
+            onFinished()
+            return false
+        }
+        return svc.scrollByButton(forward, onFinished)
     }
 
     fun saveBubblePosition(x: Int, y: Int) {

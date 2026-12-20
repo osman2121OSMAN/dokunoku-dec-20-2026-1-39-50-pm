@@ -10,6 +10,7 @@ import com.example.core.ScanHelpers
 import com.example.core.SemanticNode
 import com.example.core.SingleTapPolicy
 import com.example.core.SmartContentFilter
+import com.example.core.TtsTextNormalizer
 import com.example.core.UnlabeledIconPolicy
 import com.example.core.VerbosityProfile
 import org.junit.Assert.assertEquals
@@ -230,5 +231,57 @@ class DokunOkuCoreTest {
             listOf("Bir sonraki mesaj özeti", "Kartınızla 450 TL işlem yapıldı."),
             matched.map { it.text }
         )
+    }
+
+    @Test
+    fun scanHelpers_flickVelocityDirectionAndExpandedBoundsWork() {
+        // Fast vertical flick passes
+        assertTrue(ScanHelpers.isFlickGesture(distancePx = 190f, durationMs = 180L, velocityX = 40f, velocityY = -1450f))
+        // Slow drag for reading items must NOT become a flick
+        assertFalse(ScanHelpers.isFlickGesture(distancePx = 220f, durationMs = 680L, velocityX = 10f, velocityY = -320f))
+        // Short jitter must NOT become a flick
+        assertFalse(ScanHelpers.isFlickGesture(distancePx = 30f, durationMs = 90L, velocityX = 10f, velocityY = -1200f))
+
+        // Direction mapping: finger up (dy < 0) scrolls content DOWN / forward
+        assertEquals(ScanHelpers.ScrollDirection.DOWN, ScanHelpers.classifySwipeDirection(15f, -200f))
+        assertTrue(ScanHelpers.isForwardScroll(ScanHelpers.ScrollDirection.DOWN))
+        assertEquals(ScanHelpers.ScrollDirection.UP, ScanHelpers.classifySwipeDirection(10f, 220f))
+        assertFalse(ScanHelpers.isForwardScroll(ScanHelpers.ScrollDirection.UP))
+        assertEquals(ScanHelpers.ScrollDirection.RIGHT, ScanHelpers.classifySwipeDirection(-240f, 25f))
+        assertTrue(ScanHelpers.isForwardScroll(ScanHelpers.ScrollDirection.RIGHT))
+        assertEquals(ScanHelpers.ScrollDirection.LEFT, ScanHelpers.classifySwipeDirection(240f, 25f))
+        assertFalse(ScanHelpers.isForwardScroll(ScanHelpers.ScrollDirection.LEFT))
+
+        // Expanded swipe end extends a short vertical flick inside safe screen margins
+        val (_, expandedY) = ScanHelpers.computeExpandedSwipeEnd(
+            startX = 540f,
+            startY = 1400f,
+            endX = 540f,
+            endY = 1220f,
+            screenWidth = 1080,
+            screenHeight = 2400
+        )
+        assertTrue(expandedY < 1000f && expandedY >= 28f)
+    }
+
+    @Test
+    fun ttsTextNormalizer_fixesTurkishAllCapsPreservesAcronymsAndShortensUrls() {
+        assertEquals("Hepsiburada", TtsTextNormalizer.normalizeForSpeech("HEPSIBURADA"))
+        assertEquals("Yurtdışı", TtsTextNormalizer.normalizeForSpeech("YURTDISI"))
+        assertEquals("Akbank", TtsTextNormalizer.normalizeForSpeech("AKBANK"))
+        assertEquals("Güvenlik", TtsTextNormalizer.normalizeForSpeech("GÜVENLİK"))
+
+        // Real acronyms stay uppercase
+        assertEquals("SMS URL PDF TL GB IBAN", TtsTextNormalizer.normalizeForSpeech("SMS URL PDF TL GB IBAN"))
+
+        // Long SMS with URL & Mersis gets cleanly shortened by default
+        val sms = "HEPSIBURADA kargonuz yolda. Takip: https://hb.biz/abc12345. Mersis:0265123456789012"
+        val spoken = TtsTextNormalizer.normalizeForSpeech(sms, shortenUrls = true)
+        assertEquals("Hepsiburada kargonuz yolda. Takip: bağlantı. Mersis", spoken)
+
+        // With shortenUrls = false, URL stays intact while all-caps still reads naturally
+        val rawUrlSpoken = TtsTextNormalizer.normalizeForSpeech(sms, shortenUrls = false)
+        assertTrue(rawUrlSpoken.startsWith("Hepsiburada kargonuz yolda."))
+        assertTrue(rawUrlSpoken.contains("https://hb.biz/abc12345"))
     }
 }

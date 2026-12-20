@@ -42,6 +42,7 @@ class SettingsDataStore(private val context: Context) {
         val BUBBLE_POS_X = intPreferencesKey("bubble_pos_x")
         val BUBBLE_POS_Y = intPreferencesKey("bubble_pos_y")
         val STOP_SPEECH_ON_HOME = booleanPreferencesKey("stop_speech_on_home")
+        val SHORTEN_URLS_TTS = booleanPreferencesKey("shorten_urls_in_tts")
     }
 
     val settingsFlow: Flow<ReaderSettings> = context.dokunOkuDataStore.data.map { p ->
@@ -64,7 +65,8 @@ class SettingsDataStore(private val context: Context) {
             floatingBubbleEnabled = p[Keys.FLOATING_BUBBLE] ?: true,
             bubblePosX = p[Keys.BUBBLE_POS_X] ?: -1,
             bubblePosY = p[Keys.BUBBLE_POS_Y] ?: -1,
-            stopSpeechOnHomeReturn = p[Keys.STOP_SPEECH_ON_HOME] ?: true
+            stopSpeechOnHomeReturn = p[Keys.STOP_SPEECH_ON_HOME] ?: true,
+            shortenUrlsInTts = p[Keys.SHORTEN_URLS_TTS] ?: true
         )
     }
 
@@ -89,6 +91,7 @@ class SettingsDataStore(private val context: Context) {
             p[Keys.BUBBLE_POS_X] = settings.bubblePosX
             p[Keys.BUBBLE_POS_Y] = settings.bubblePosY
             p[Keys.STOP_SPEECH_ON_HOME] = settings.stopSpeechOnHomeReturn
+            p[Keys.SHORTEN_URLS_TTS] = settings.shortenUrlsInTts
         }
     }
 

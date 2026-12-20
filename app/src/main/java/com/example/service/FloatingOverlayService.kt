@@ -24,6 +24,7 @@ import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -40,11 +41,12 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * DokunOku Lite v1.7.0 — Hafif sistem geneli yüzen düğme:
+ * DokunOku Lite v1.8.0 — Hafif sistem geneli yüzen düğme:
  * - Kaydedilen konumda açılır (mavi = normal, yeşil = Tara modu).
- * - İnce, sürüklenebilir "Tara Açık | Kapat" çubuğu.
- * - Tek parmakla gezdirerek okuma + kısa tıklamayla açma (Tara açık kalır).
- * - 2 parmakla kaydırma (pointerCount >= 2): Tara kapanmadan sayfa ve liste kaydırma.
+ * - İnce, sürüklenebilir "Tara Açık | ▲ | ▼ | Kapat" çubuğu.
+ * - Tek parmak yavaş gezdir: öğe oku; tek parmak hızlı flick: VelocityTracker + ACTION_SCROLL yedekli kaydırma.
+ * - 1 parmak kısa tık (< 18 px, < 250 ms): Öğeyi açar ve Tara açık kalır.
+ * - 2 parmak kaydır (pointerCount >= 2): Tara kapanmadan sayfa ve liste kaydırma.
  * - Seç ve Dinle: 45 ms hızlı overlay kaldırma sonrası Rect.intersects tarama.
  */
 class FloatingOverlayService : Service() {
@@ -416,6 +418,9 @@ class FloatingOverlayService : Service() {
             onShortTap = { rawX, rawY ->
                 passThroughShortTap(rawX, rawY)
             },
+            onFlickSwipe = { sx, sy, ex, ey ->
+                passThroughFlickSwipe(sx, sy, ex, ey)
+            },
             onTwoFingerSwipe = { sx, sy, ex, ey ->
                 passThroughTwoFingerSwipe(sx, sy, ex, ey)
             }
@@ -442,7 +447,7 @@ class FloatingOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (dm.widthPixels / 2) - dp(95)
+            x = (dm.widthPixels / 2) - dp(128)
             y = dp(40)
             title = "DokunOku Overlay Tara Açık Bar"
         }
@@ -463,7 +468,7 @@ class FloatingOverlayService : Service() {
             text = "Tara Açık"
             setTextColor(Color.parseColor("#A7F3D0"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(4), dp(10), dp(10), dp(10))
+            setPadding(dp(4), dp(10), dp(8), dp(10))
             contentDescription = "Tara Açık — sürükleyerek taşıyın"
         }
 
@@ -481,7 +486,7 @@ class FloatingOverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    barParams.x = (barInitX + (event.rawX - barTouchX).toInt()).coerceIn(0, dm.widthPixels - dp(120))
+                    barParams.x = (barInitX + (event.rawX - barTouchX).toInt()).coerceIn(0, dm.widthPixels - dp(236))
                     barParams.y = (barInitY + (event.rawY - barTouchY).toInt()).coerceIn(dp(20), dm.heightPixels - dp(60))
                     runCatching { windowManager.updateViewLayout(bar, barParams) }
                     true
@@ -490,12 +495,31 @@ class FloatingOverlayService : Service() {
             }
         }
 
+        fun makeMiniScrollBtn(symbol: String, description: String, forward: Boolean): TextView =
+            TextView(this).apply {
+                text = symbol
+                setTextColor(Color.parseColor("#E0F2FE"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                gravity = Gravity.CENTER
+                contentDescription = description
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(18).toFloat()
+                    setColor(Color.parseColor("#0C4A6E"))
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                    marginEnd = dp(4)
+                }
+                setOnClickListener { triggerButtonScroll(forward = forward) }
+            }
+
+        val scrollUpBtn = makeMiniScrollBtn("▲", "Yukarı kaydır", forward = false)
+        val scrollDownBtn = makeMiniScrollBtn("▼", "Aşağı kaydır", forward = true)
+
         val closeBtn = TextView(this).apply {
             text = "Kapat"
             setTextColor(Color.parseColor("#F8FAFC"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             gravity = Gravity.CENTER
-            minHeight = dp(48)
             setPadding(dp(12), dp(6), dp(12), dp(6))
             background = GradientDrawable().apply {
                 cornerRadius = dp(18).toFloat()
@@ -508,6 +532,8 @@ class FloatingOverlayService : Service() {
             setOnClickListener { exitFingerScanMode() }
         }
         bar.addView(dragLabel)
+        bar.addView(scrollUpBtn)
+        bar.addView(scrollDownBtn)
         bar.addView(closeBtn)
 
         fingerScanParams = fullParams
@@ -545,6 +571,46 @@ class FloatingOverlayService : Service() {
         }, 25L)
     }
 
+    private fun passThroughFlickSwipe(startX: Float, startY: Float, endX: Float, endY: Float) {
+        val overlay = fingerScanOverlayView ?: return
+        val params = fingerScanParams ?: return
+        if (isDispatchingGesture) return
+        isDispatchingGesture = true
+
+        SystemBridge.hideFocusBoxImmediate()
+        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        runCatching { windowManager.updateViewLayout(overlay, params) }
+
+        mainHandler.removeCallbacks(restoreScanTouchRunnable)
+        mainHandler.postDelayed(restoreScanTouchRunnable, 620L)
+
+        mainHandler.postDelayed({
+            SystemBridge.dispatchSwipeWithFallback(startX, startY, endX, endY, durationMs = 200L) {
+                mainHandler.postDelayed(restoreScanTouchRunnable, 55L)
+            }
+        }, 20L)
+    }
+
+    private fun triggerButtonScroll(forward: Boolean) {
+        val overlay = fingerScanOverlayView ?: return
+        val params = fingerScanParams ?: return
+        if (isDispatchingGesture) return
+        isDispatchingGesture = true
+
+        SystemBridge.hideFocusBoxImmediate()
+        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        runCatching { windowManager.updateViewLayout(overlay, params) }
+
+        mainHandler.removeCallbacks(restoreScanTouchRunnable)
+        mainHandler.postDelayed(restoreScanTouchRunnable, 520L)
+
+        mainHandler.postDelayed({
+            SystemBridge.scrollByButton(forward = forward) {
+                mainHandler.postDelayed(restoreScanTouchRunnable, 55L)
+            }
+        }, 20L)
+    }
+
     private fun passThroughTwoFingerSwipe(startX: Float, startY: Float, endX: Float, endY: Float) {
         val overlay = fingerScanOverlayView ?: return
         val params = fingerScanParams ?: return
@@ -556,10 +622,10 @@ class FloatingOverlayService : Service() {
         runCatching { windowManager.updateViewLayout(overlay, params) }
 
         mainHandler.removeCallbacks(restoreScanTouchRunnable)
-        mainHandler.postDelayed(restoreScanTouchRunnable, 600L)
+        mainHandler.postDelayed(restoreScanTouchRunnable, 620L)
 
         mainHandler.postDelayed({
-            SystemBridge.dispatchSwipe(startX, startY, endX, endY, durationMs = 220L) {
+            SystemBridge.dispatchSwipeWithFallback(startX, startY, endX, endY, durationMs = 220L) {
                 mainHandler.postDelayed(restoreScanTouchRunnable, 60L)
             }
         }, 25L)
@@ -715,6 +781,7 @@ class FloatingOverlayService : Service() {
         private val moveThresholdPx: Float,
         private val onScanHit: (ScannedNodeHit) -> Unit,
         private val onShortTap: (Float, Float) -> Unit,
+        private val onFlickSwipe: (Float, Float, Float, Float) -> Unit,
         private val onTwoFingerSwipe: (Float, Float, Float, Float) -> Unit
     ) : View(context) {
         private var lastCheckTimeMs = 0L
@@ -725,6 +792,7 @@ class FloatingOverlayService : Service() {
         private var downTimeMs = 0L
         private var maxMoveDistancePx = 0f
         private var lastSpokenKey: String? = null
+        private var velocityTracker: VelocityTracker? = null
 
         private var isTwoFingerGesture = false
         private var swipeStartX = 0f
@@ -736,6 +804,9 @@ class FloatingOverlayService : Service() {
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    velocityTracker?.recycle()
+                    velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
+
                     val now = System.currentTimeMillis()
                     isTwoFingerGesture = false
                     downRawX = event.rawX
@@ -749,6 +820,7 @@ class FloatingOverlayService : Service() {
                     return true
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
+                    velocityTracker?.addMovement(event)
                     if (event.pointerCount >= 2 && !isTwoFingerGesture) {
                         isTwoFingerGesture = true
                         val (cx, cy) = pointerCentroid(event)
@@ -760,6 +832,7 @@ class FloatingOverlayService : Service() {
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    velocityTracker?.addMovement(event)
                     if (isTwoFingerGesture) {
                         if (event.pointerCount >= 2) {
                             val (cx, cy) = pointerCentroid(event)
@@ -784,6 +857,13 @@ class FloatingOverlayService : Service() {
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
+                    velocityTracker?.addMovement(event)
+                    velocityTracker?.computeCurrentVelocity(1000)
+                    val vx = velocityTracker?.xVelocity ?: 0f
+                    val vy = velocityTracker?.yVelocity ?: 0f
+                    velocityTracker?.recycle()
+                    velocityTracker = null
+
                     if (isTwoFingerGesture) {
                         isTwoFingerGesture = false
                         val dist = hypot(swipeEndX - swipeStartX, swipeEndY - swipeStartY)
@@ -792,22 +872,38 @@ class FloatingOverlayService : Service() {
                         }
                         return true
                     }
+
                     val elapsed = System.currentTimeMillis() - downTimeMs
-                    val distFromDown = hypot(event.rawX - downRawX, event.rawY - downRawY)
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    val distFromDown = hypot(dx, dy)
                     if (distFromDown > maxMoveDistancePx) {
                         maxMoveDistancePx = distFromDown
                     }
-                    if (ScanHelpers.isShortTapGesture(maxMoveDistancePx, elapsed)) {
-                        onShortTap(event.rawX, event.rawY)
+                    when {
+                        ScanHelpers.isShortTapGesture(maxMoveDistancePx, elapsed) -> {
+                            onShortTap(event.rawX, event.rawY)
+                        }
+                        ScanHelpers.isFlickGesture(distFromDown, elapsed, vx, vy) -> {
+                            onFlickSwipe(downRawX, downRawY, event.rawX, event.rawY)
+                        }
                     }
                     return true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    velocityTracker?.recycle()
+                    velocityTracker = null
                     isTwoFingerGesture = false
                     return true
                 }
             }
             return true
+        }
+
+        override fun onDetachedFromWindow() {
+            velocityTracker?.recycle()
+            velocityTracker = null
+            super.onDetachedFromWindow()
         }
 
         private fun pointerCentroid(event: MotionEvent): Pair<Float, Float> {

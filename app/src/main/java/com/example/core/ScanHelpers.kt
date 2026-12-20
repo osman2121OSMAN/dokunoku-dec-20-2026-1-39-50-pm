@@ -1,13 +1,18 @@
 package com.example.core
 
 /**
- * DokunOku Lite v1.7.0 — Saf Kotlin (unit test edilebilir) Parmakla Tara, Pencere Filtreleme
- * ve Yeşil Odak Kutusu güvenlik yardımcıları.
+ * DokunOku Lite v1.8.0 — Saf Kotlin (unit test edilebilir) Parmakla Tara, Flick/Kaydırma,
+ * Pencere Filtreleme ve Yeşil Odak Kutusu güvenlik yardımcıları.
  */
 object ScanHelpers {
     const val SHORT_TAP_MAX_MOVE_PX = 18f
     const val SHORT_TAP_MAX_DURATION_MS = 250L
     const val TWO_FINGER_MIN_SWIPE_PX = 48f
+    const val FLICK_MIN_VELOCITY_PX_PER_SEC = 950f
+    const val FLICK_MIN_DISTANCE_PX = 85f
+    const val FLICK_MAX_DURATION_MS = 480L
+
+    enum class ScrollDirection { UP, DOWN, LEFT, RIGHT }
 
     /**
      * AccessibilityWindowInfo sabitleriyle uyumlu pencere tipi sabitleri.
@@ -39,6 +44,75 @@ object ScanHelpers {
      */
     fun isValidSwipeDistance(distancePx: Float, minSwipePx: Float = TWO_FINGER_MIN_SWIPE_PX): Boolean {
         return distancePx >= minSwipePx
+    }
+
+    /**
+     * Tek parmak hızlı kaydırma (flick) algılayıcı:
+     * Yavaş gezdirme = öğe oku; hızlı ve yeterli mesafeli kaydırma = alt uygulamaya scroll ilet.
+     */
+    fun isFlickGesture(
+        distancePx: Float,
+        durationMs: Long,
+        velocityX: Float,
+        velocityY: Float,
+        minVelocityPxPerSec: Float = FLICK_MIN_VELOCITY_PX_PER_SEC,
+        minDistancePx: Float = FLICK_MIN_DISTANCE_PX,
+        maxDurationMs: Long = FLICK_MAX_DURATION_MS
+    ): Boolean {
+        if (durationMs !in 1..maxDurationMs) return false
+        if (distancePx < minDistancePx) return false
+        val speed = kotlin.math.hypot(velocityX.toDouble(), velocityY.toDouble()).toFloat()
+        return speed >= minVelocityPxPerSec
+    }
+
+    /**
+     * Parmak hareket vektöründen kaydırma yönünü belirler.
+     * Parmak yukarı (dy < 0) -> içerik aşağı akar (DOWN / SCROLL_FORWARD).
+     */
+    fun classifySwipeDirection(dx: Float, dy: Float): ScrollDirection {
+        return if (kotlin.math.abs(dy) >= kotlin.math.abs(dx)) {
+            if (dy < 0f) ScrollDirection.DOWN else ScrollDirection.UP
+        } else {
+            if (dx < 0f) ScrollDirection.RIGHT else ScrollDirection.LEFT
+        }
+    }
+
+    /**
+     * ACTION_SCROLL_FORWARD (true) veya ACTION_SCROLL_BACKWARD (false) eşleşmesi.
+     */
+    fun isForwardScroll(direction: ScrollDirection): Boolean {
+        return direction == ScrollDirection.DOWN || direction == ScrollDirection.RIGHT
+    }
+
+    /**
+     * Kısa ama hızlı bir flick'in HyperOS listelerinde/ana ekranda rahatça tetiklenmesi için
+     * kaydırma bitiş noktasını güvenli ekran sınırları içinde uzatır.
+     */
+    fun computeExpandedSwipeEnd(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        screenWidth: Int,
+        screenHeight: Int
+    ): Pair<Float, Float> {
+        val dx = endX - startX
+        val dy = endY - startY
+        val dist = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+        if (dist < 1f) return endX to endY
+
+        val minTarget = if (kotlin.math.abs(dy) >= kotlin.math.abs(dx)) {
+            screenHeight * 0.34f
+        } else {
+            screenWidth * 0.42f
+        }
+        val scale = if (dist < minTarget) minTarget / dist else 1f
+        val margin = 28f
+        val maxW = (screenWidth - margin).coerceAtLeast(margin + 1f)
+        val maxH = (screenHeight - margin).coerceAtLeast(margin + 1f)
+        val outX = (startX + dx * scale).coerceIn(margin, maxW)
+        val outY = (startY + dy * scale).coerceIn(margin, maxH)
+        return outX to outY
     }
 
     /**
